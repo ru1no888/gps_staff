@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ระบบศูนย์รับแจ้งเหตุฉุกเฉินและจำลองเครื่อง ESP32 GPS SOS Real-time</title>
+  
+  <!-- Fonts & Icons -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  
+  <!-- Leaflet CSS for Maps -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Header Bar -->
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-icon">
+        <i class="fa-solid fa-satellite-dish pulse-icon"></i>
+      </div>
+      <div>
+        <h1>ESP32 GPS SOS EMERGENCY MONITOR & SIMULATOR</h1>
+        <p class="subtitle">ระบบเฝ้าระวังพิกัดฉุกเฉินเรียลไทม์ และจำลองหน้าจอเครื่อง GPS เสมือนจริง</p>
+      </div>
+    </div>
+
+    <!-- Mode Selector Tabs in Header -->
+    <div class="header-nav-tabs">
+      <button class="nav-tab active" data-tab="dashboard">
+        <i class="fa-solid fa-chart-line"></i> ศูนย์เฝ้าระวัง & แผนที่
+      </button>
+      <button class="nav-tab" data-tab="gps-device">
+        <i class="fa-solid fa-mobile-screen"></i> จำลองหน้าจอเครื่อง GPS
+      </button>
+      <button class="nav-tab" data-tab="hardware-gallery">
+        <i class="fa-solid fa-microchip"></i> ฮาร์ดแวร์ & วงจรจริง
+      </button>
+    </div>
+
+    <div class="header-status">
+      <div class="badge connection-badge" id="wsStatus">
+        <span class="status-dot"></span>
+        <span id="wsStatusText">กำลังเชื่อมต่อ...</span>
+      </div>
+      <button class="btn btn-audio" id="btnToggleSound" title="เปิด/ปิดเสียงไซเรนเตือน">
+        <i class="fa-solid fa-volume-high"></i>
+        <span>เสียงเตือน: เปิด</span>
+      </button>
+      <button class="btn btn-notify" id="btnRequestNotify" title="เปิดการแจ้งเตือนบนเบราว์เซอร์">
+        <i class="fa-regular fa-bell"></i>
+        <span>การแจ้งเตือน</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Emergency Banner (Appears when active SOS received) -->
+  <div class="emergency-banner" id="emergencyBanner" style="display: none;">
+    <div class="banner-content">
+      <i class="fa-solid fa-triangle-exclamation emergency-flash"></i>
+      <div>
+        <h3 id="bannerTitle">🚨 ตรวจพบสัญญาณขอความช่วยเหลือฉุกเฉิน (SOS)!</h3>
+        <p id="bannerSubtitle">อุปกรณ์: - | พิกัด: - | เวลา: -</p>
+      </div>
+    </div>
+    <div class="banner-actions">
+      <a href="#" target="_blank" id="bannerGmapsLink" class="btn btn-primary">
+        <i class="fa-solid fa-map-location-dot"></i> เปิด Google Maps
+      </a>
+      <button class="btn btn-secondary" id="btnAcknowledge">
+        <i class="fa-solid fa-check"></i> รับทราบเหตุ
+      </button>
+    </div>
+  </div>
+
+  <!-- TAB 1: Main Dashboard (Map + Alerts + Quick Telemetry) -->
+  <section class="tab-content active" id="tab-dashboard">
+    <main class="main-layout">
+      <!-- Left Column: Map & Active Track -->
+      <section class="map-section glass-panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <i class="fa-solid fa-earth-asia"></i>
+            <span>แผนที่ดาวเทียมระบุตำแหน่งเรียลไทม์ (Live GPS Tracker)</span>
+          </div>
+          <div class="map-controls">
+            <div class="map-layer-selector">
+              <button class="btn btn-xs btn-outline active" id="btnLayerGoogleStreet" title="Google Maps แผนที่ถนนจริง"><i class="fa-brands fa-google"></i> Google ถนน</button>
+              <button class="btn btn-xs btn-outline" id="btnLayerGoogleSat" title="Google Maps ภาพถ่ายดาวเทียมจริง"><i class="fa-solid fa-satellite"></i> Google ดาวเทียม</button>
+              <button class="btn btn-xs btn-outline" id="btnLayerOSM" title="OpenStreetMap แผนที่เปิด"><i class="fa-solid fa-map"></i> OpenStreetMap</button>
+            </div>
+            <button class="btn btn-sm btn-outline" id="btnRecenter" title="กลับไปที่พิกัดล่าสุด">
+              <i class="fa-solid fa-crosshairs"></i> พิกัดล่าสุด
+            </button>
+          </div>
+        </div>
+        
+        <!-- Live Stream Ping Indicator Bar -->
+        <div class="live-stream-bar" id="liveStreamBar" style="background: rgba(15, 23, 42, 0.9); border: 1px solid #334155; padding: 10px 16px; border-radius: 8px; margin: 0 0 10px 0; display: flex; align-items: center; justify-content: space-between; box-shadow: 0 2px 8px rgba(0,0,0,0.3);">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <span class="live-pulse-dot" id="livePulseDot" style="display:inline-block; width:12px; height:12px; border-radius:50%; background:#10b981; box-shadow:0 0 10px #10b981; transition: all 0.3s;"></span>
+            <span id="liveStreamStatus" style="font-weight: 600; color: #38bdf8;">🟢 พร้อมรับข้อมูลสดจาก ESP32 เรียลไทม์...</span>
+          </div>
+          <div id="liveStreamMeta" style="font-size: 0.85rem; color: #94a3b8;">
+            แพ็กเก็ต: <b id="livePacketId" style="color: #f8fafc;">-</b> | เวลา: <b id="livePacketTime" style="color: #38bdf8;">-</b>
+          </div>
+        </div>
+        
+        <div id="map" class="map-container"></div>
+
+        <!-- Reverse Geocoded Address Card -->
+        <div class="location-address-card" id="locationAddressCard">
+          <div class="address-icon"><i class="fa-solid fa-location-crosshairs text-primary"></i></div>
+          <div class="address-info">
+            <span class="address-title">ตำแหน่งสถานที่จริง:</span>
+            <span class="address-text" id="liveAddressText">กำลังค้นหาชื่อสถานที่จริง...</span>
+          </div>
+        </div>
+        
+        <!-- Telemetry Stats Bar below map -->
+        <div class="telemetry-bar">
+          <div class="telemetry-item">
+            <span class="label"><i class="fa-solid fa-location-dot"></i> ละติจูด/ลองจิจูด</span>
+            <span class="value mono" id="teleCoords">13.75630, 100.50180</span>
+          </div>
+          <div class="telemetry-item">
+            <span class="label"><i class="fa-solid fa-satellite"></i> จำนวนดาวเทียม</span>
+            <span class="value" id="teleSats">- ดวง</span>
+          </div>
+          <div class="telemetry-item">
+            <span class="label"><i class="fa-solid fa-gauge-high"></i> ความเร็ว</span>
+            <span class="value" id="teleSpeed">0.0 กม./ชม.</span>
+          </div>
+          <div class="telemetry-item">
+            <span class="label"><i class="fa-solid fa-bullseye"></i> ความแม่นยำ (HDOP)</span>
+            <span class="value" id="teleHdop">-</span>
+          </div>
+          <div class="telemetry-item">
+            <span class="label"><i class="fa-solid fa-battery-half"></i> แบตเตอรี่</span>
+            <span class="value" id="teleBattery">- %</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Stats & Alerts Feed -->
+      <aside class="sidebar-section">
+        <!-- Quick Metric Cards -->
+        <div class="stats-grid">
+          <div class="stat-card glass-panel card-red">
+            <div class="stat-icon"><i class="fa-solid fa-bell"></i></div>
+            <div class="stat-info">
+              <span class="stat-number" id="countActive">0</span>
+              <span class="stat-label">เหตุฉุกเฉินที่รอจัดการ</span>
+            </div>
+          </div>
+          <div class="stat-card glass-panel card-blue">
+            <div class="stat-icon"><i class="fa-solid fa-database"></i></div>
+            <div class="stat-info">
+              <span class="stat-number" id="countTotal">0</span>
+              <span class="stat-label">ประวัติการแจ้งเตือนทั้งหมด</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quick Action / Simulation Panel -->
+        <div class="glass-panel simulation-panel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <i class="fa-solid fa-vial"></i>
+              <span>ทดสอบส่งพิกัดฉุกเฉินแบบด่วน</span>
+            </div>
+          </div>
+          <p class="panel-desc">กดปุ่มด้านล่างเพื่อส่งสัญญาณ SOS จำลอง หรือสลับไปแท็บ <b>"จำลองหน้าจอเครื่อง GPS"</b> เพื่อเปิดจอเครื่องเต็มรูปแบบ</p>
+          <div class="simulation-actions">
+            <button class="btn btn-danger btn-block" id="btnSimulateSOS">
+              <i class="fa-solid fa-radiation"></i> กดปุ่มจำลอง SOS Trigger!
+            </button>
+          </div>
+        </div>
+
+        <!-- Live Alerts Feed -->
+        <div class="glass-panel alert-feed-panel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <i class="fa-solid fa-list-check"></i>
+              <span>บันทึกเหตุการณ์ฉุกเฉิน (Alert Logs)</span>
+            </div>
+            <button class="btn btn-sm btn-outline" id="btnClearHistory" title="ล้างประวัติ">
+              <i class="fa-solid fa-trash-can"></i>
+            </button>
+          </div>
+          
+          <div class="alerts-list" id="alertsList">
+            <div class="empty-state">
+              <i class="fa-solid fa-shield-halved"></i>
+              <p>ยังไม่มีรายการแจ้งเตือนฉุกเฉิน ระบบพร้อมรับสัญญาณตลอด 24 ชม.</p>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </section>
+
+  <!-- TAB 2: Realistic Handheld GPS Device Simulator -->
+  <section class="tab-content" id="tab-gps-device">
+    <div class="gps-simulator-container">
+      <div class="device-controls-sidebar glass-panel">
+        <h3 class="sidebar-heading"><i class="fa-solid fa-sliders"></i> ควบคุมและตั้งค่าตำแหน่งพิกัด GPS</h3>
+        <p class="sidebar-sub">คุณสามารถเลือกดึงพิกัดจาก GPS จริงของอุปกรณ์ หรือเลือกสถานที่จำลองยอดนิยม:</p>
+        
+        <!-- Real GPS Location from Browser -->
+        <div class="control-box highlight-box">
+          <label><i class="fa-solid fa-location-crosshairs text-success"></i> <b>ดึงพิกัดจริงจากอุปกรณ์ของคุณ (Real GPS)</b></label>
+          <button class="btn btn-success btn-block" id="btnGetMyRealLocation">
+            <i class="fa-solid fa-street-view"></i> ค้นหาตำแหน่งปัจจุบันจริงของฉัน
+          </button>
+          <span class="hint-text" id="geoPromptStatus">รองรับทั้งมือถือและคอมพิวเตอร์ผ่านเบราว์เซอร์</span>
+        </div>
+
+        <!-- Preset Coordinates -->
+        <div class="control-box">
+          <label><i class="fa-solid fa-map-pin"></i> เลือกสถานที่จำลองยอดนิยมในไทย:</label>
+          <select id="presetLocationSelect" class="form-select">
+            <option value="bangkok_siam">🏛️ สยามพารากอน / วัดพระแก้ว กรุงเทพฯ</option>
+            <option value="suvarnabhumi">✈️ ท่าอากาศยานสุวรรณภูมิ สมุทรปราการ</option>
+            <option value="chiangmai_doi">⛰️ ดอยสุเทพ / อุทยานแห่งชาติดอยอินทนนท์ เชียงใหม่</option>
+            <option value="phuket_promthep">🏝️ แหลมพรหมเทพ / หาดป่าตอง ภูเก็ต</option>
+            <option value="pattaya_balihai">🌊 แหลมบาลีฮาย / ถนนคนเดิน พัทยา</option>
+            <option value="custom">✏️ กำหนดพิกัดเอง (Custom Coordinates)</option>
+          </select>
+        </div>
+
+        <div class="control-box custom-coord-group" id="customCoordGroup" style="display: none;">
+          <div class="input-row">
+            <div>
+              <label>Latitude:</label>
+              <input type="number" step="0.000001" id="customLatInput" class="form-input" value="13.75630">
+            </div>
+            <div>
+              <label>Longitude:</label>
+              <input type="number" step="0.000001" id="customLngInput" class="form-input" value="100.50180">
+            </div>
+          </div>
+          <button class="btn btn-sm btn-outline btn-block mt-2" id="btnApplyCustomCoords">
+            <i class="fa-solid fa-check"></i> ใช้งานพิกัดนี้
+          </button>
+        </div>
+
+        <!-- Speed & Altitude Simulation -->
+        <div class="control-box">
+          <label><i class="fa-solid fa-gauge"></i> จำลองความเร็วการเคลื่อนที่ (Speed):</label>
+          <div class="slider-row">
+            <input type="range" id="simSpeedSlider" min="0" max="140" value="0" class="form-range">
+            <span class="range-val" id="simSpeedVal">0 กม./ชม.</span>
+          </div>
+        </div>
+
+        <!-- Signal Quality -->
+        <div class="control-box">
+          <label><i class="fa-solid fa-satellite"></i> คุณภาพสัญญาณดาวเทียม (GPS Signal):</label>
+          <select id="simSignalQuality" class="form-select">
+            <option value="ideal">🟢 สัญญาณดีเยี่ยมกลางแจ้ง (12 Sats, HDOP 0.8)</option>
+            <option value="moderate">🟡 สัญญาณปานกลางในเมือง (6 Sats, HDOP 1.8)</option>
+            <option value="weak">🟠 สัญญาณอ่อนใต้ตึก/ต้นไม้ (3 Sats, HDOP 4.5)</option>
+            <option value="nofix">🔴 อับสัญญาณในอาคาร (0 Sats, No Fix)</option>
+          </select>
+        </div>
+
+        <!-- Raw NMEA Terminal Toggle -->
+        <div class="control-box">
+          <button class="btn btn-sm btn-outline btn-block" id="btnToggleNmeaConsole">
+            <i class="fa-solid fa-terminal"></i> ดูข้อมูล NMEA Serial Stream จาก GPS
+          </button>
+        </div>
+      </div>
+
+      <!-- Center: Realistic Physical Handheld GPS Device Frame -->
+      <div class="device-showcase-center">
+        <div class="rugged-gps-device">
+          <!-- Top Antenna -->
+          <div class="device-antenna">
+            <div class="antenna-ceramic">GPS / GLONASS</div>
+          </div>
+
+          <!-- Outer Rugged Bezel -->
+          <div class="device-body">
+            <!-- Brand Badge -->
+            <div class="device-brand-bar">
+              <span class="device-brand-text">TACTICAL NAVIGATOR 32</span>
+              <div class="device-led" id="deviceStatusLed" title="Status LED"></div>
+            </div>
+
+            <!-- OLED / LCD Screen Display -->
+            <div class="device-screen" id="deviceOledScreen">
+              <!-- Screen Header Bar (Yellow OLED Header) -->
+              <div class="screen-header">
+                <div class="screen-header-left">
+                  <i class="fa-solid fa-satellite" id="oledSatIcon"></i>
+                  <span id="oledSatText">SATS: 11 (3D FIX)</span>
+                </div>
+                <div class="screen-header-right">
+                  <span id="oledTimeText">12:30:45 UTC</span>
+                  <i class="fa-solid fa-battery-three-quarters text-success" id="oledBatIcon"></i>
+                </div>
+              </div>
+
+              <!-- Main Telemetry Body (Cyan/Blue OLED Text) -->
+              <div class="screen-body">
+                <!-- Location Alert State Box -->
+                <div class="oled-alert-state" id="oledAlertState" style="display: none;">
+                  <i class="fa-solid fa-triangle-exclamation"></i>
+                  <span>🚨 SOS PACKET TRANSMITTING...</span>
+                </div>
+
+                <!-- Coordinates in Large Glowing Text -->
+                <div class="oled-coord-block">
+                  <div class="oled-coord-row">
+                    <span class="oled-label">LAT:</span>
+                    <span class="oled-value large" id="oledLat">13.756330° N</span>
+                  </div>
+                  <div class="oled-coord-row">
+                    <span class="oled-label">LNG:</span>
+                    <span class="oled-value large" id="oledLng">100.501770° E</span>
+                  </div>
+                  <div class="oled-coord-row">
+                    <span class="oled-label">DMS:</span>
+                    <span class="oled-value small mono" id="oledDms">13°45'22.8"N 100°30'06.4"E</span>
+                  </div>
+                </div>
+
+                <!-- Secondary Instruments: Speedometer, Altitude, Compass, HDOP -->
+                <div class="oled-gauges-grid">
+                  <div class="oled-gauge-box">
+                    <span class="gauge-label">SPEED</span>
+                    <span class="gauge-value" id="oledSpeed">0.0</span>
+                    <span class="gauge-unit">KM/H</span>
+                  </div>
+                  <div class="oled-gauge-box">
+                    <span class="gauge-label">ALTITUDE</span>
+                    <span class="gauge-value" id="oledAlt">14.2</span>
+                    <span class="gauge-unit">METERS</span>
+                  </div>
+                  <div class="oled-gauge-box">
+                    <span class="gauge-label">HEADING</span>
+                    <span class="gauge-value" id="oledHeading">142°</span>
+                    <span class="gauge-unit" id="oledCompassDir">SE</span>
+                  </div>
+                  <div class="oled-gauge-box">
+                    <span class="gauge-label">HDOP</span>
+                    <span class="gauge-value" id="oledHdop">0.8</span>
+                    <span class="gauge-unit">EXCELLENT</span>
+                  </div>
+                </div>
+
+                <!-- Satellite Constellation SNR Bars -->
+                <div class="oled-satellite-bars">
+                  <span class="bars-title">SATELLITE SNR (dB-Hz):</span>
+                  <div class="bars-container" id="oledSatBars">
+                    <!-- Dynamic satellite SNR bars rendered via JS -->
+                  </div>
+                </div>
+
+                <!-- Location Address Tag -->
+                <div class="oled-address-tag">
+                  <i class="fa-solid fa-location-dot"></i>
+                  <span id="oledAddressTag">พระบรมมหาราชวัง เขตพระนคร กรุงเทพมหานคร</span>
+                </div>
+              </div>
+
+              <!-- Screen Scanlines Effect -->
+              <div class="screen-scanlines"></div>
+            </div>
+
+            <!-- Physical Controls on Device Bezel -->
+            <div class="device-controls-area">
+              <div class="device-info-label">
+                <span>PRESS SOS TO TRANSMIT EMERGENCY PACKET</span>
+              </div>
+              
+              <!-- BIG TACTILE GLOWING RED SOS BUTTON -->
+              <button class="physical-sos-button" id="btnPhysicalSos" title="กดปุ่มฉุกเฉิน SOS บนตัวเครื่อง">
+                <div class="sos-button-inner">
+                  <i class="fa-solid fa-triangle-exclamation"></i>
+                  <span>EMERGENCY SOS</span>
+                </div>
+                <div class="button-glow-ring"></div>
+              </button>
+
+              <div class="device-sub-buttons">
+                <button class="btn-micro" id="btnDeviceMute" title="Mute Audio Buzzer"><i class="fa-solid fa-bell"></i> SOUND</button>
+                <button class="btn-micro" id="btnDeviceSendPos" title="Update Position Log"><i class="fa-solid fa-arrows-rotate"></i> SYNC</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Raw NMEA Terminal Output (Collapsible) -->
+        <div class="nmea-terminal-card glass-panel" id="nmeaTerminalCard" style="display: none;">
+          <div class="terminal-header">
+            <span><i class="fa-solid fa-terminal text-success"></i> LIVE UART2 NMEA STREAM (9600 BAUD)</span>
+            <button class="btn btn-xs btn-outline" id="btnClearNmea">ล้างจอ</button>
+          </div>
+          <div class="terminal-body" id="nmeaTerminalBody">
+            <div class="nmea-line">$GPRMC,123045.00,A,1345.3800,N,10030.1062,E,0.0,142.0,141126,,,A*76</div>
+            <div class="nmea-line">$GPGGA,123045.00,1345.3800,N,10030.1062,E,1,11,0.8,14.2,M,-28.0,M,,*52</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: Hardware Prototype & Google Maps Gallery -->
+  <section class="tab-content" id="tab-hardware-gallery">
+    <div class="hardware-gallery-container">
+      <!-- Row 1: Hardware Prototype -->
+      <div class="gallery-hero glass-panel">
+        <div class="hero-image-box">
+          <img src="/assets/esp32_gps_tracker.jpg" alt="ESP32 GPS SOS Real Hardware Prototype" class="hardware-prototype-img" id="hardwareHeroImg">
+          <div class="image-badge"><i class="fa-solid fa-camera"></i> 1. ภาพถ่ายตัวเครื่องฮาร์ดแวร์จริง (Physical Prototype Model)</div>
+        </div>
+        <div class="hero-specs-box">
+          <h2><i class="fa-solid fa-microchip text-primary"></i> บอร์ด ESP32 GPS SOS Portable Device</h2>
+          <p class="specs-desc">
+            อุปกรณ์ติดตามตัวและแจ้งเหตุฉุกเฉินพกพา ขับเคลื่อนด้วยไมโครคอนโทรลเลอร์ <b>ESP32 Dual-Core 240MHz</b> เชื่อมต่อโมดูลรับสัญญาณดาวเทียม <b>U-blox NEO-6M/8M</b> พร้อมหน้าจอ <b>OLED SSD1306</b> ขนาด 0.96 นิ้ว แสดงพิกัดและดาวเทียมแบบเรียลไทม์ และปุ่มกดฉุกเฉิน <b>Tactile Illuminated SOS Push Button</b>
+          </p>
+
+          <div class="specs-list-grid">
+            <div class="spec-card">
+              <i class="fa-solid fa-microchip"></i>
+              <div>
+                <b>MCU Core:</b>
+                <span>ESP32-WROOM-32 (WiFi + BT + Dual Core)</span>
+              </div>
+            </div>
+            <div class="spec-card">
+              <i class="fa-solid fa-satellite"></i>
+              <div>
+                <b>GPS Receiver:</b>
+                <span>U-blox NEO-6M / NEO-8M (50 Channels)</span>
+              </div>
+            </div>
+            <div class="spec-card">
+              <i class="fa-solid fa-tv"></i>
+              <div>
+                <b>Screen Display:</b>
+                <span>0.96" Dual-Color OLED I2C (128x64 pixels)</span>
+              </div>
+            </div>
+            <div class="spec-card">
+              <i class="fa-solid fa-hand-pointer"></i>
+              <div>
+                <b>Trigger Switch:</b>
+                <span>Industrial Tactile SOS Button with LED ring</span>
+              </div>
+            </div>
+            <div class="spec-card">
+              <i class="fa-solid fa-wifi"></i>
+              <div>
+                <b>Networking:</b>
+                <span>802.11 b/g/n (2.4GHz) + Telegram + REST/WS</span>
+              </div>
+            </div>
+            <div class="spec-card">
+              <i class="fa-solid fa-battery-full"></i>
+              <div>
+                <b>Power Supply:</b>
+                <span>Li-Po 3.7V 1200mAh / USB 5V Type-C</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Row 2: Google Maps Emergency Alert UI -->
+      <div class="gallery-hero glass-panel mt-4">
+        <div class="hero-image-box">
+          <img src="/assets/google_maps_sos_alert.jpg" alt="Google Maps SOS Alert Mobile Interface" class="hardware-prototype-img" id="gmapsHeroImg">
+          <div class="image-badge"><i class="fa-solid fa-map-location-dot"></i> 2. ภาพหน้าจอ Google Maps พร้อมหมุดพิกัดแจ้งเหตุฉุกเฉิน</div>
+        </div>
+        <div class="hero-specs-box">
+          <h2><i class="fa-solid fa-map-pin text-danger"></i> หน้าจอ Google Maps แจ้งเตือนฉุกเฉิน</h2>
+          <p class="specs-desc">
+            เมื่อผู้ประสบภัยกดปุ่ม SOS บนเครื่อง ESP32 พิกัดละติจูดและลองจิจูดจะถูกส่งเข้าเซิร์ฟเวอร์และแปลงเป็นลิงก์ Google Maps ทันที ผู้ดูแลศูนย์หรือญาติสามารถกดเปิดดูตำแหน่งจริงบนแอปพลิเคชัน Google Maps พร้อมฟังก์ชันนำทาง (Turn-by-turn Navigation) รถพยาบาลหรือกู้ภัยเข้าสู่จุดเกิดเหตุได้ใน 1 คลิก
+          </p>
+
+          <div class="specs-list-grid">
+            <div class="spec-card">
+              <i class="fa-solid fa-location-dot text-danger"></i>
+              <div>
+                <b>พิกัดจุดเกิดเหตุ:</b>
+                <span class="mono">13.75633° N, 100.50177° E</span>
+              </div>
+            </div>
+            <div class="spec-card">
+              <i class="fa-solid fa-circle-radiation text-warning"></i>
+              <div>
+                <b>เอฟเฟกต์หมุด:</b>
+                <span>Red Teardrop Pin + Radar Pulsing Beacon</span>
+              </div>
+            </div>
+            <div class="spec-card">
+              <i class="fa-solid fa-route text-primary"></i>
+              <div>
+                <b>การนำทางกู้ภัย:</b>
+                <span>ปุ่ม Directions นำทางรถฉุกเฉินได้ทันที</span>
+              </div>
+            </div>
+            <div class="spec-card">
+              <i class="fa-solid fa-bell text-success"></i>
+              <div>
+                <b>ข้อมูลบนการ์ด:</b>
+                <span>พิกัด, จำนวนดาวเทียม (3D Fix) และเวลาสด</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="gallery-actions">
+            <a href="https://www.google.com/maps?q=13.75633,100.50177" target="_blank" class="btn btn-primary">
+              <i class="fa-solid fa-arrow-up-right-from-square"></i> ทดลองเปิด Google Maps ของจริง
+            </a>
+            <button class="btn btn-secondary" onclick="document.querySelector('[data-tab=gps-device]').click()">
+              <i class="fa-solid fa-mobile-screen"></i> ไปที่หน้าจำลองเครื่อง GPS
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+          </div>
+
+          <div class="gallery-actions">
+            <button class="btn btn-primary" onclick="alert('คุณสามารถดูซอร์สโค้ดและผังการต่อขาละเอียดได้ในโฟลเดอร์ firmware/ ของโปรเจกต์นี้'); return false;">
+              <i class="fa-solid fa-code"></i> ดูซอร์สโค้ดฮาร์ดแวร์ (.ino)
+            </button>
+            <button class="btn btn-secondary" onclick="document.querySelector('[data-tab=gps-device]').click()">
+              <i class="fa-solid fa-mobile-screen"></i> ไปที่หน้าจำลองเครื่อง GPS เสมือนจริง
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Footer -->
+  <footer class="app-footer">
+    <p>ESP32 High-Reliability GPS SOS Emergency System • Integrated with Telegram, Web Audio Siren & Leaflet Satellite Monitor</p>
+  </footer>
+
+  <!-- Scripts -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

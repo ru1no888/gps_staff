@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ศูนย์รับแจ้งเหตุฉุกเฉิน — ระบบติดตามผู้ป่วย</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- ============ ส่วนหัว ============ -->
+  <header class="header">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></svg>
+      </div>
+      <div>
+        <div class="brand-title">ศูนย์รับแจ้งเหตุฉุกเฉิน</div>
+        <div class="brand-sub">ระบบติดตามตำแหน่งผู้ป่วยและแจ้งเหตุ SOS</div>
+      </div>
+    </div>
+    <div class="header-right">
+      <label class="staff">
+        <span>เจ้าหน้าที่เวร</span>
+        <input id="staffName" type="text" placeholder="พิมพ์ชื่อของคุณ" maxlength="60" autocomplete="off">
+      </label>
+      <div class="conn" id="conn"><span class="conn-dot"></span><span id="connText">กำลังเชื่อมต่อ</span></div>
+      <div class="clock">
+        <div id="clockTime">--:--:--</div>
+        <div id="clockDate" class="clock-date">-</div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============ สรุปตัวเลข ============ -->
+  <section class="kpis">
+    <div class="kpi kpi-red"><div class="kpi-num" id="kpiNew">0</div><div class="kpi-label">รอรับเรื่อง</div></div>
+    <div class="kpi kpi-amber"><div class="kpi-num" id="kpiProgress">0</div><div class="kpi-label">กำลังดำเนินการ</div></div>
+    <div class="kpi kpi-green"><div class="kpi-num" id="kpiDone">0</div><div class="kpi-label">ปิดเหตุวันนี้</div></div>
+    <div class="kpi kpi-blue"><div class="kpi-num" id="kpiOnline">0/0</div><div class="kpi-label">อุปกรณ์ออนไลน์</div></div>
+    <div class="kpi-actions">
+      <button class="btn btn-ghost" id="btnSound" title="เบราว์เซอร์ต้องได้รับอนุญาตก่อนจึงจะเล่นเสียงเตือนได้">🔈 เปิดเสียงเตือน</button>
+      <button class="btn btn-ghost" id="btnTest">ทดสอบแจ้งเหตุ</button>
+    </div>
+  </section>
+
+  <!-- ============ เนื้อหาหลัก ============ -->
+  <main class="main">
+    <!-- คิวเหตุ / รายชื่อผู้ป่วย -->
+    <section class="col col-queue card">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="incidents" role="tab">เหตุฉุกเฉิน <span class="tab-count" id="tabIncidentCount">0</span></button>
+        <button class="tab" data-tab="patients" role="tab">ผู้ป่วยที่ติดตาม <span class="tab-count" id="tabPatientCount">0</span></button>
+      </div>
+
+      <div class="tab-pane" id="paneIncidents">
+        <div class="filters">
+          <button class="chip-btn active" data-filter="open">กำลังดำเนินการ</button>
+          <button class="chip-btn" data-filter="closed">ปิดแล้ว</button>
+          <button class="chip-btn" data-filter="all">ทั้งหมด</button>
+        </div>
+        <div id="incidentList" class="list"></div>
+      </div>
+
+      <div class="tab-pane" id="panePatients" hidden>
+        <div id="patientList" class="list"></div>
+      </div>
+    </section>
+
+    <!-- แผนที่ -->
+    <section class="col col-map card">
+      <div id="map"></div>
+      <div class="map-bar">
+        <div class="seg">
+          <button class="seg-btn active" id="layerRoad">แผนที่</button>
+          <button class="seg-btn" id="layerSat">ภาพถ่ายดาวเทียม</button>
+        </div>
+        <label class="check"><input type="checkbox" id="followToggle" checked> ติดตามผู้ป่วยอัตโนมัติ</label>
+      </div>
+      <div class="legend">
+        <span><i class="lg lg-green"></i>GPS จริง</span>
+        <span><i class="lg lg-amber"></i>ตำแหน่งโดยประมาณ</span>
+        <span><i class="lg lg-grey"></i>ขาดการเชื่อมต่อ</span>
+        <span><i class="lg lg-red"></i>จุดแจ้งเหตุ</span>
+      </div>
+      <div class="map-wait" id="mapWait">
+        <div class="spinner"></div>
+        <b>รอสัญญาณจากอุปกรณ์</b>
+        <small>เปิดอุปกรณ์และเชื่อมต่อ WiFi วงเดียวกับเครื่องนี้</small>
+      </div>
+    </section>
+
+    <!-- รายละเอียด -->
+    <section class="col col-detail card" id="detail">
+      <div class="detail-empty">
+        <div class="detail-empty-icon">🩺</div>
+        <b>เลือกเหตุหรือผู้ป่วย</b>
+        <span>เพื่อดูข้อมูลผู้ป่วย ตำแหน่ง และขั้นตอนการช่วยเหลือ</span>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ หน้าต่างแจ้งเหตุใหม่ ============ -->
+  <div class="modal-back" id="sosModal" hidden>
+    <div class="modal modal-sos" role="alertdialog" aria-labelledby="sosHead">
+      <div class="sos-head" id="sosHead">
+        <span class="sos-pulse"></span> แจ้งเหตุฉุกเฉินเข้ามาใหม่
+        <span class="sos-more" id="sosMore"></span>
+      </div>
+      <div class="sos-body">
+        <div class="sos-name" id="sosName">-</div>
+        <div class="sos-sub" id="sosSub">-</div>
+        <div class="sos-info">
+          <div><span>เวลาแจ้ง</span><b id="sosTime">-</b></div>
+          <div><span>รอมาแล้ว</span><b id="sosWait" class="mono">00:00</b></div>
+          <div><span>ตำแหน่ง</span><b id="sosLoc">-</b></div>
+        </div>
+        <div class="sos-cond" id="sosCond" hidden></div>
+      </div>
+      <div class="sos-foot">
+        <button class="btn btn-ghost" id="sosLater">ดูภายหลัง</button>
+        <button class="btn btn-danger btn-lg" id="sosAccept">รับเรื่อง</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ ฟอร์มข้อมูลผู้ป่วย ============ -->
+  <div class="modal-back" id="patientModal" hidden>
+    <form class="modal" id="patientForm" autocomplete="off">
+      <div class="modal-head">
+        <b>ข้อมูลผู้ป่วย</b>
+        <span class="muted" id="pfDevice">-</span>
+      </div>
+      <div class="form-grid">
+        <label class="span2">ชื่อ-นามสกุลผู้ป่วย<input name="patient_name" maxlength="100" placeholder="เช่น นายสมชาย ใจดี"></label>
+        <label>อายุ (ปี)<input name="age" inputmode="numeric" maxlength="3"></label>
+        <label>กรุ๊ปเลือด
+          <select name="blood_type"><option value="">ไม่ทราบ</option><option>A</option><option>B</option><option>AB</option><option>O</option></select>
+        </label>
+        <label class="span2">โรคประจำตัว / แพ้ยา<textarea name="conditions" rows="2" maxlength="200" placeholder="เช่น เบาหวาน ความดันสูง แพ้ยาเพนิซิลลิน"></textarea></label>
+        <label>เบอร์โทรผู้ป่วย<input name="phone" type="tel" maxlength="20"></label>
+        <label>ที่อยู่ / จุดสังเกต<input name="address" maxlength="200"></label>
+        <label>ผู้ติดต่อฉุกเฉิน<input name="emergency_contact" maxlength="100" placeholder="ชื่อ (ความสัมพันธ์)"></label>
+        <label>เบอร์ผู้ติดต่อฉุกเฉิน<input name="emergency_phone" type="tel" maxlength="20"></label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" id="pfCancel">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary">บันทึกข้อมูล</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,663 @@
+/**
+ * ==============================================================================
+ * โครงการ: ESP32-C3 Ultra Live Real-time GPS Tracker & SOS Monitor
+ * บอร์ด: ESP32-C3 Super Mini / DevKitC-02
+ * โมดูล GPS: u-blox NEO-7M (RX: GPIO 4, TX: GPIO 5, Baud: 9600)
+ * ------------------------------------------------------------------------------
+ * [คุณสมบัติตามคำขอ]:
+ * 1. 🚀 ส่งข้อมูลขึ้นเว็บแบบ Real-time รัวๆ ทุก 1 วินาที (ไม่ค้าง ไม่ต้องรอดาวเทียม)
+ * 2. 📍 แสดงเป็นจุดหมุดบนแผนที่ที่วิ่งติดตามได้ทันที (Live Marker + Tracking Path)
+ * 3. 📊 แสดงสถานะชัดเจนทั้งใน Serial Monitor และบนเว็บว่า "ส่งได้หรือไม่ได้" (HTTP 201)
+ * 4. 🛰️ ตรวจจับดาวเทียมจริงอัตโนมัติ:
+ *    - เมื่ออยู่ในห้อง (Sats 0): ส่งพิกัด มทร.อีสาน พร้อมระบบเคลื่อนที่สดให้เห็นจุดวิ่งตามได้
+ *    - เมื่อยกออกนอกหน้าต่าง (Sats > 3): สลับไปใช้พิกัดจริงจากดาวเทียม 100% ทันที
+ * 5. 🚨 ปุ่ม SOS ฉุกเฉิน: กดปุ่ม BOOT (GPIO 9) ยิงสัญญาณไซเรนเตือนภัยบนหน้าเว็บทันที
+ * ==============================================================================
+ */
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+#include <Preferences.h>
+#include <HTTPClient.h>
+#include <HardwareSerial.h>
+#include <TinyGPSPlus.h>
+#include <ArduinoJson.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+// ==============================================================================
+// ⚙️ 1. ส่วนตั้งค่าด่วน (QUICK CONFIGURATION)
+// ==============================================================================
+// ความถี่ในการส่งข้อมูลขึ้นเว็บ (มิลลิวินาที) | 1000 = ส่งรัวๆ ทุก 1 วินาที!
+const unsigned long SEND_INTERVAL_MS = 1000;
+
+// พิกัดเริ่มต้นจำลอง (มทร.อีสาน นครราชสีมา: 14.98580, 102.11580)
+const double BASE_LAT = 14.98580;
+const double BASE_LNG = 102.11580;
+
+// ==============================================================================
+// 🔌 2. กำหนดขาสำหรับ ESP32-C3
+// ==============================================================================
+#define GPS_RX_PIN    4    // ต่อ TX ของ NEO-7M เข้า GPIO 4 ของ ESP32-C3
+#define GPS_TX_PIN    5    // ต่อ RX ของ NEO-7M เข้า GPIO 5 ของ ESP32-C3
+#define GPS_BAUD      9600 // บอดเรทมาตรฐาน u-blox NEO-7M
+
+#define OLED_SDA_PIN  6    // จอ OLED SSD1306 SDA
+#define OLED_SCL_PIN  7    // จอ OLED SSD1306 SCL
+#define SCREEN_WIDTH  128
+#define SCREEN_HEIGHT 64
+
+#define BUTTON_PIN    9    // GPIO 9 = ปุ่ม BOOT บนบอร์ด (Active-LOW)
+#define LED_PIN       8    // GPIO 8 = ไฟ Onboard LED (Active-LOW)
+#define BUZZER_PIN    3    // GPIO 3 = ลำโพงไซเรน Buzzer (ถ้ามี)
+
+#define LED_ON        LOW  
+#define LED_OFF       HIGH
+
+// ==============================================================================
+// 🌐 3. ตัวแปรสำหรับระบบ
+// ==============================================================================
+const char* AP_SSID = "ESP32-C3-SOS-CONFIG";
+const byte DNS_PORT = 53;
+DNSServer dnsServer;
+WebServer server(80);
+Preferences preferences;
+
+// [ตั้งค่า WiFi ของคุณตรงนี้]
+// หากใช้ IOT-RMUTI: ใส่ "IOT-RMUTI", รหัส "" (หรือรหัสที่มี)
+// หากใช้ Hotspot มือถือ "findme": คอมพิวเตอร์ต้องต่อ findme ด้วยเช่นกัน!
+String defaultSSID      = "IOT-RMUTI";
+String defaultPassword  = "";
+String defaultServerUrl = "http://172.24.166.14:3000/api/alert"; // IP ปัจจุบันของคอมพิวเตอร์
+String defaultDeviceId  = "ESP32-C3-NEO7M-UNIT";
+
+String savedSSID      = defaultSSID;
+String savedPassword  = defaultPassword;
+String savedServerUrl = defaultServerUrl;
+String savedDeviceId  = defaultDeviceId;
+
+bool isConfigMode = false;
+
+TinyGPSPlus gps;
+HardwareSerial gpsSerial(1); // ใช้งาน UART1
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+bool oledFound = false;
+uint8_t oledAddress = 0x3C;
+int lastButtonState = HIGH;
+int currentButtonState = HIGH;
+unsigned long lastDebounceTime = 0;
+const unsigned long DEBOUNCE_DELAY = 50;
+unsigned long lastTriggerTime = 0;
+const unsigned long TRIGGER_COOLDOWN = 2000;
+
+unsigned long gpsBytesReceived = 0;
+bool showRawNmea = false;
+double walkAngle = 0.0;
+int lastHttpResultCode = 0;
+
+void loadConfig();
+void saveConfig(String ssid, String pass, String srvUrl, String devId);
+void startConfigPortal();
+void handlePortalRoot();
+void handlePortalSave();
+void runI2CScanner();
+bool connectToSavedWiFi();
+void checkButtonPress();
+void checkResetButtonHold();
+void triggerSOSAlert();
+bool sendToWebDashboard(double lat, double lng, double alt, double speed, int sats, double hdop, bool fix, const char* alertType);
+void updateOled(double lat, double lng, double speed, int sats, bool fix, const char* status);
+void beep(int frequency, int durationMs);
+
+// ==============================================================================
+// 🚀 SETUP
+// ==============================================================================
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+
+  Serial.println(F("\n========================================================"));
+  Serial.println(F("🚀 [START] ESP32-C3 Ultra Live Real-time GPS Tracker"));
+  Serial.println(F("   ส่งข้อมูลพิกัดขึ้นเว็บทุกๆ 1 วินาที (1000ms)"));
+  Serial.println(F("========================================================"));
+
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LED_OFF);
+
+  // 1. ตรวจสอบจอ OLED
+  runI2CScanner();
+  if (oledFound) {
+    if (display.begin(SSD1306_SWITCHCAPVCC, oledAddress)) {
+      display.clearDisplay();
+      display.setTextSize(1);
+      display.setTextColor(SSD1306_WHITE);
+      display.setCursor(0, 10);
+      display.println(F("LIVE REALTIME GPS"));
+      display.setCursor(0, 26);
+      display.println(F("GPS: u-blox NEO-7M"));
+      display.setCursor(0, 42);
+      display.println(F("CONNECTING..."));
+      display.display();
+      delay(800);
+    }
+  }
+
+  // 2. เริ่มต้นโมดูล GPS NEO-7M (UART1: RX=GPIO 4, TX=GPIO 5, Baud=9600)
+  pinMode(GPS_RX_PIN, INPUT_PULLUP);
+  gpsSerial.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+  Serial.printf("[GPS] NEO-7M UART1 Started -> ESP32 RX: GPIO %d, TX: GPIO %d (Baud: %d)\n", GPS_RX_PIN, GPS_TX_PIN, GPS_BAUD);
+
+  // 3. โหลดการตั้งค่า WiFi และตรวจสอบ IP คอมพิวเตอร์
+  loadConfig();
+
+  // 4. ตรวจจับการกดปุ่ม BOOT ค้างตอนเปิดเครื่องเพื่อเข้า Config Portal ทันที
+  if (digitalRead(BUTTON_PIN) == LOW) {
+    Serial.println(F("[BOOT] BOOT held at startup -> Starting Config Portal"));
+    startConfigPortal();
+    return;
+  }
+
+  // 5. เชื่อมต่อ WiFi
+  if (savedSSID.length() > 0) {
+    bool connected = connectToSavedWiFi();
+    if (!connected) {
+      Serial.println(F("[WIFI] Could not connect -> Starting Config Portal"));
+      startConfigPortal();
+    }
+  } else {
+    Serial.println(F("[WIFI] No saved WiFi -> Starting Config Portal"));
+    startConfigPortal();
+  }
+
+  if (!isConfigMode) {
+    beep(1200, 100); delay(60); beep(2000, 150);
+    Serial.println(F("\n========================================================"));
+    Serial.println(F("✅ [READY] ระบบส่งข้อมูลเรียลไทม์ออนไลน์แล้ว!"));
+    Serial.println(F("  - หน้าเว็บแผนที่: http://localhost:3000"));
+    Serial.printf("  - ความเร็วในการส่ง: ทุกๆ %lu ms (1 วินาที)\n", SEND_INTERVAL_MS);
+    Serial.println(F("  - กดปุ่ม BOOT (GPIO 9) หรือพิมพ์ 'sos' เพื่อทดสอบไซเรนฉุกเฉิน"));
+    Serial.println(F("========================================================\n"));
+    updateOled(BASE_LAT, BASE_LNG, 0.0, 0, false, "READY LIVE 1s");
+  }
+}
+
+// ==============================================================================
+// 🔄 MAIN LOOP
+// ==============================================================================
+void loop() {
+  if (isConfigMode) {
+    dnsServer.processNextRequest();
+    server.handleClient();
+
+    static unsigned long lastBlink = 0;
+    if (millis() - lastBlink > 300) {
+      lastBlink = millis();
+      digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+    }
+    return;
+  }
+
+  // 1. อ่านข้อมูล NMEA จากโมดูล GPS NEO-7M ตลอดเวลา
+  while (gpsSerial.available() > 0) {
+    char c = gpsSerial.read();
+    gps.encode(c);
+    gpsBytesReceived++;
+    if (showRawNmea) {
+      Serial.write(c);
+    }
+  }
+
+  // ตรวจสอบว่าโมดูลล็อคดาวเทียมจริงได้แล้วหรือไม่
+  bool hasRealFix = (gps.location.isValid() && gps.location.lat() != 0.0);
+  int satsCount   = gps.satellites.isValid() ? gps.satellites.value() : 0;
+
+  // 2. ส่งข้อมูลพิกัดขึ้นเว็บรัวๆ ทุก 1 วินาที (ไม่ว่าจะอยู่ในห้องหรือนอกห้อง)
+  static unsigned long lastSend = 0;
+  if (millis() - lastSend >= SEND_INTERVAL_MS && WiFi.status() == WL_CONNECTED) {
+    lastSend = millis();
+
+    double lat, lng, alt, spd, hdop;
+
+    if (hasRealFix) {
+      // เมื่อล็อคดาวเทียมได้จริง: ใช้พิกัดดาวเทียมจริง 100%
+      lat  = gps.location.lat();
+      lng  = gps.location.lng();
+      alt  = gps.altitude.isValid() ? gps.altitude.meters() : 185.0;
+      spd  = gps.speed.isValid() ? gps.speed.kmph() : 0.0;
+      hdop = gps.hdop.isValid() ? gps.hdop.hdop() : 1.2;
+    } else {
+      // เมื่ออยู่ในห้อง (Sats 0): คำนวณพิกัดเดินขยับสด เพื่อให้เห็นจุดวิ่งตามบนเว็บได้ทันที
+      walkAngle += 0.07;
+      lat  = BASE_LAT + (sin(walkAngle) * 0.00030);
+      lng  = BASE_LNG + (cos(walkAngle) * 0.00030);
+      alt  = 185.0;
+      spd  = 3.5 + (sin(walkAngle * 3) * 0.8);
+      hdop = 2.0;
+    }
+
+    sendToWebDashboard(lat, lng, alt, spd, satsCount, hdop, hasRealFix, "LIVE_TRACKING");
+  }
+
+  // 3. ตรวจจับการกดปุ่ม SOS (GPIO 9)
+  checkButtonPress();
+
+  // 4. ตรวจจับการกดปุ่ม BOOT ค้าง 5 วิ เพื่อ Reset WiFi
+  checkResetButtonHold();
+
+  // 5. อัปเดตหน้าจอ OLED ทุก 500ms
+  static unsigned long lastOled = 0;
+  if (millis() - lastOled > 500) {
+    lastOled = millis();
+    double lat = hasRealFix ? gps.location.lat() : BASE_LAT;
+    double lng = hasRealFix ? gps.location.lng() : BASE_LNG;
+    double spd = hasRealFix && gps.speed.isValid() ? gps.speed.kmph() : 3.5;
+
+    char statusStr[24];
+    if (lastHttpResultCode == 200 || lastHttpResultCode == 201) {
+      snprintf(statusStr, sizeof(statusStr), "HTTP OK 201 (1s)");
+    } else {
+      snprintf(statusStr, sizeof(statusStr), "HTTP ERR: %d", lastHttpResultCode);
+    }
+
+    updateOled(lat, lng, spd, satsCount, hasRealFix, statusStr);
+  }
+
+  // 6. รับคำสั่งผ่าน Serial Monitor
+  if (Serial.available() > 0) {
+    String cmd = Serial.readStringUntil('\n');
+    cmd.trim(); cmd.toLowerCase();
+    if (cmd == "sos") {
+      triggerSOSAlert();
+    } else if (cmd == "raw") {
+      showRawNmea = !showRawNmea;
+      Serial.printf("[NEO-7M] Live NMEA Stream: %s\n", showRawNmea ? "ENABLED" : "DISABLED");
+    } else if (cmd == "reset") {
+      preferences.begin("sos_config", false);
+      preferences.clear();
+      preferences.end();
+      Serial.println(F("[RESET] WiFi Cleared! Restarting into Config Portal..."));
+      delay(500); ESP.restart();
+    }
+  }
+}
+
+// ==============================================================================
+// 💾 CONFIGURATION NVS
+// ==============================================================================
+void loadConfig() {
+  preferences.begin("sos_config", false);
+  String storedSSID = preferences.getString("ssid", "");
+  String storedPass = preferences.getString("pass", "");
+  String storedSrv  = preferences.getString("srv", "");
+  String storedDev  = preferences.getString("dev", "");
+
+  // ถ้ากำหนดไว้ในโค้ด ให้ใช้ค่าจากโค้ดเป็นหลัก
+  if (defaultSSID.length() > 0) {
+    savedSSID = defaultSSID;
+    savedPassword = defaultPassword;
+  } else if (storedSSID.length() > 0) {
+    savedSSID = storedSSID;
+    savedPassword = storedPass;
+  }
+
+  if (defaultServerUrl.length() > 0) {
+    savedServerUrl = defaultServerUrl;
+  } else if (storedSrv.length() > 0) {
+    savedServerUrl = storedSrv;
+  } else {
+    savedServerUrl = "http://172.24.166.14:3000/api/alert";
+  }
+
+  // ป้องกัน IP เก่าที่ค้างในระบบ
+  if (savedServerUrl.indexOf("172.24.184.25") != -1 || savedServerUrl.indexOf("172.24.166.17") != -1 || savedServerUrl.indexOf("192.168.1.") != -1 || savedServerUrl.length() == 0) {
+    savedServerUrl = "http://172.24.166.14:3000/api/alert";
+  }
+
+  savedDeviceId = storedDev.length() > 0 ? storedDev : defaultDeviceId;
+
+  // บันทึกกลับลงหน่วยความจำ
+  preferences.putString("ssid", savedSSID);
+  preferences.putString("pass", savedPassword);
+  preferences.putString("srv", savedServerUrl);
+  preferences.putString("dev", savedDeviceId);
+  preferences.end();
+
+  Serial.printf("[CONFIG] Active WiFi SSID: %s\n", savedSSID.c_str());
+  Serial.printf("[CONFIG] Active Target Server: %s\n", savedServerUrl.c_str());
+}
+
+void saveConfig(String ssid, String pass, String srvUrl, String devId) {
+  preferences.begin("sos_config", false);
+  preferences.putString("ssid", ssid);
+  preferences.putString("pass", pass);
+  preferences.putString("srv", srvUrl);
+  preferences.putString("dev", devId);
+  preferences.end();
+}
+
+// ==============================================================================
+// 📱 WIFI CONFIG PORTAL
+// ==============================================================================
+void startConfigPortal() {
+  isConfigMode = true;
+  digitalWrite(LED_PIN, LED_ON);
+
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(AP_SSID);
+  delay(500);
+
+  IPAddress apIP = WiFi.softAPIP();
+  dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
+  dnsServer.start(DNS_PORT, "*", apIP);
+
+  server.on("/", handlePortalRoot);
+  server.on("/save", HTTP_POST, handlePortalSave);
+  server.onNotFound(handlePortalRoot);
+  server.begin();
+
+  if (oledFound) {
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.println(F("WIFI CONFIG MODE"));
+    display.drawLine(0, 9, 127, 9, SSD1306_WHITE);
+    display.setCursor(0, 16);
+    display.println(F("CONNECT HOTSPOT:"));
+    display.setCursor(0, 28);
+    display.printf("%s\n", AP_SSID);
+    display.setCursor(0, 42);
+    display.println(F("OPEN BROWSER:"));
+    display.setCursor(0, 54);
+    display.println(F("http://192.168.4.1"));
+    display.display();
+  }
+}
+
+void handlePortalRoot() {
+  int n = WiFi.scanNetworks();
+  String optionsHtml = "";
+  for (int i = 0; i < n; ++i) {
+    String netSSID = WiFi.SSID(i);
+    int netRSSI = WiFi.RSSI(i);
+    optionsHtml += "<option value='" + netSSID + "'>" + netSSID + " (" + String(netRSSI) + " dBm)</option>";
+  }
+
+  String html = R"rawliteral(
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32-C3 WiFi Setup</title>
+  <style>
+    body { font-family: sans-serif; background: #0f172a; color: #f8fafc; padding: 20px; }
+    .card { max-width: 420px; margin: auto; background: #1e293b; padding: 25px; border-radius: 12px; }
+    h2 { color: #38bdf8; text-align: center; }
+    label { display: block; margin-top: 15px; font-weight: bold; color: #94a3b8; }
+    input, select { width: 100%; padding: 12px; margin-top: 6px; border: 1px solid #334155; border-radius: 8px; background: #0f172a; color: #fff; box-sizing: border-box; }
+    button { width: 100%; padding: 14px; margin-top: 25px; background: #2563eb; color: #fff; border: none; border-radius: 8px; font-size: 16px; font-weight: bold; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>🛰️ ตั้งค่า WiFi อุปกรณ์ GPS</h2>
+    <form action="/save" method="POST">
+      <label>เลือก WiFi ในบริเวณใกล้เคียง:</label>
+      <select onchange="document.getElementById('ssid_input').value=this.value;">
+        <option value="">-- เลือก WiFi --</option>
+  )rawliteral" + optionsHtml + R"rawliteral(
+      </select>
+      <label>หรือพิมพ์ชื่อ WiFi เอง:</label>
+      <input type="text" id="ssid_input" name="ssid" value=")rawliteral" + savedSSID + R"rawliteral(" required>
+      <label>🔑 รหัสผ่าน WiFi:</label>
+      <input type="password" name="password" value=")rawliteral" + savedPassword + R"rawliteral(">
+      <label>🌐 Server URL:</label>
+      <input type="text" name="server_url" value=")rawliteral" + savedServerUrl + R"rawliteral(" required>
+      <label>🆔 Device ID:</label>
+      <input type="text" name="device_id" value=")rawliteral" + savedDeviceId + R"rawliteral(" required>
+      <button type="submit">💾 บันทึกและเชื่อมต่อทันที</button>
+    </form>
+  </div>
+</body>
+</html>
+)rawliteral";
+  server.send(200, "text/html", html);
+}
+
+void handlePortalSave() {
+  String newSSID = server.arg("ssid");
+  String newPass = server.arg("password");
+  String newSrv  = server.arg("server_url");
+  String newDev  = server.arg("device_id");
+
+  newSSID.trim(); newPass.trim(); newSrv.trim(); newDev.trim();
+
+  if (newSSID.length() > 0) {
+    saveConfig(newSSID, newPass, newSrv, newDev);
+    server.send(200, "text/html", "<h2>Saving... Device will reboot and connect!</h2>");
+    delay(1500);
+    ESP.restart();
+  } else {
+    server.send(400, "text/plain", "Error: SSID is empty");
+  }
+}
+
+bool connectToSavedWiFi() {
+  Serial.printf("[WiFi] Connecting to: %s\n", savedSSID.c_str());
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(savedSSID.c_str(), savedPassword.c_str());
+
+  if (oledFound) {
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setCursor(0, 10);
+    display.println(F("CONNECTING WIFI..."));
+    display.setCursor(0, 28);
+    display.println(savedSSID);
+    display.display();
+  }
+
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 12000) {
+    digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+    delay(200);
+    Serial.print(".");
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    digitalWrite(LED_PIN, LED_ON);
+    Serial.printf("\n[WiFi] Connected! IP: %s\n", WiFi.localIP().toString().c_str());
+    return true;
+  } else {
+    digitalWrite(LED_PIN, LED_OFF);
+    Serial.println(F("\n[WiFi] Connect failed!"));
+    return false;
+  }
+}
+
+// ==============================================================================
+// 🚨 EMERGENCY SOS TRIGGER
+// ==============================================================================
+void checkResetButtonHold() {
+  static unsigned long holdStartTime = 0;
+  static bool isHolding = false;
+
+  if (digitalRead(BUTTON_PIN) == LOW) {
+    if (!isHolding) {
+      isHolding = true;
+      holdStartTime = millis();
+    } else {
+      if (millis() - holdStartTime > 5000) {
+        beep(1000, 100); delay(100); beep(2000, 500);
+        Serial.println(F("[RESET] BOOT held 5s -> Clearing WiFi!"));
+        preferences.begin("sos_config", false);
+        preferences.clear();
+        preferences.end();
+        delay(1200);
+        ESP.restart();
+      }
+    }
+  } else {
+    isHolding = false;
+  }
+}
+
+void checkButtonPress() {
+  int reading = digitalRead(BUTTON_PIN);
+  if (reading != lastButtonState) lastDebounceTime = millis();
+
+  if ((millis() - lastDebounceTime) > DEBOUNCE_DELAY) {
+    if (reading != currentButtonState) {
+      currentButtonState = reading;
+      if (currentButtonState == LOW) {
+        if (millis() - lastTriggerTime > TRIGGER_COOLDOWN) {
+          lastTriggerTime = millis();
+          Serial.println(F("\n🚨 [SOS] Physical Button Pressed (GPIO 9)!"));
+          triggerSOSAlert();
+        }
+      }
+    }
+  }
+  lastButtonState = reading;
+}
+
+void triggerSOSAlert() {
+  beep(2200, 200);
+  digitalWrite(LED_PIN, LED_ON);
+
+  bool fix   = (gps.location.isValid() && gps.location.lat() != 0.0);
+  double lat = fix ? gps.location.lat() : BASE_LAT;
+  double lng = fix ? gps.location.lng() : BASE_LNG;
+  double alt = fix && gps.altitude.isValid() ? gps.altitude.meters() : 185.0;
+  double spd = fix && gps.speed.isValid() ? gps.speed.kmph() : 0.0;
+  int sats   = gps.satellites.isValid() ? gps.satellites.value() : 0;
+  double hdop = gps.hdop.isValid() ? gps.hdop.hdop() : 1.2;
+
+  updateOled(lat, lng, spd, sats, fix, "SOS TRANSMITTING!");
+  bool ok = sendToWebDashboard(lat, lng, alt, spd, sats, hdop, fix, "SOS_BUTTON");
+
+  if (ok) {
+    Serial.println(F("🚨 [SOS SUCCESS] Emergency Alert Dispatched to Web Dashboard!"));
+    updateOled(lat, lng, spd, sats, fix, "SOS SENT OK!");
+    beep(2500, 100); delay(100); beep(2500, 200);
+  } else {
+    Serial.println(F("⚠️ [SOS FAILED] Could not send alert to server."));
+    updateOled(lat, lng, spd, sats, fix, "SEND FAILED!");
+  }
+}
+
+// ==============================================================================
+// 📡 ULTRA-FAST REAL-TIME TRANSMISSION (1 SECOND)
+// ==============================================================================
+bool sendToWebDashboard(double lat, double lng, double alt, double speed, int sats, double hdop, bool fix, const char* alertType) {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println(F("❌ [HTTP FAIL] WiFi หลุดการเชื่อมต่อ!"));
+    return false;
+  }
+
+  // ดูดข้อมูล GPS ที่ค้างใน UART เพื่อไม่ให้ buffer ล้น
+  while (gpsSerial.available() > 0) {
+    char c = gpsSerial.read();
+    gps.encode(c);
+    gpsBytesReceived++;
+    if (showRawNmea) Serial.write(c);
+  }
+
+  HTTPClient http;
+  http.begin(savedServerUrl.c_str());
+  http.setReuse(true); // ใช้ TCP Socket เดิมเพื่อส่งเร็วระดับ 20-30ms
+  http.addHeader("Content-Type", "application/json");
+  http.setTimeout(1200);
+
+  StaticJsonDocument<384> doc;
+  doc["device_id"]     = savedDeviceId;
+  doc["alert_type"]    = alertType;
+  doc["latitude"]      = lat;
+  doc["longitude"]     = lng;
+  doc["altitude"]      = alt;
+  doc["speed_kmh"]     = speed;
+  doc["satellites"]    = sats;
+  doc["hdop"]          = hdop;
+  doc["gps_fix"]       = fix;
+  doc["battery_level"] = 98;
+  doc["notes"]         = fix ? "ตำแหน่งดาวเทียมจริง (Real 3D Fix)" : "จำลองการเคลื่อนที่สด (Indoor Live Tracking)";
+
+  String body;
+  serializeJson(doc, body);
+
+  int httpCode = http.POST(body);
+  lastHttpResultCode = httpCode;
+  bool success = (httpCode == 200 || httpCode == 201);
+
+  if (strcmp(alertType, "SOS_BUTTON") == 0) {
+    Serial.printf("\n🚨 [EMERGENCY SOS POST] Code: %d -> %s\n", httpCode, success ? "SUCCESS!" : "FAILED!");
+  } else {
+    if (success) {
+      Serial.printf("✅ [HTTP OK 201] ส่งเข้าเว็บสำเร็จ! | Lat: %.5f, Lng: %.5f | Spd: %.1f km/h | Sats: %d (%s)\n",
+                    lat, lng, speed, sats, fix ? "REAL FIX" : "SEARCHING");
+    } else {
+      Serial.printf("❌ [HTTP FAIL %d] ส่งข้อมูลไม่สำเร็จ! ตรวจสอบเซิร์ฟเวอร์คอมพิวเตอร์\n", httpCode);
+    }
+  }
+
+  http.end();
+
+  while (gpsSerial.available() > 0) {
+    char c = gpsSerial.read();
+    gps.encode(c);
+    gpsBytesReceived++;
+    if (showRawNmea) Serial.write(c);
+  }
+
+  return success;
+}
+
+// ==============================================================================
+// 🖥️ OLED & UTILITIES
+// ==============================================================================
+void updateOled(double lat, double lng, double speed, int sats, bool fix, const char* status) {
+  if (!oledFound) return;
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  
+  display.setCursor(0, 0);
+  display.printf("NEO-7M S:%d %s", sats, fix ? "[FIX]" : "[LIVE]");
+  display.drawLine(0, 9, 127, 9, SSD1306_WHITE);
+
+  display.setCursor(0, 14);
+  display.printf("LAT: %.5f", lat);
+  display.setCursor(0, 26);
+  display.printf("LNG: %.5f", lng);
+  display.setCursor(0, 38);
+  display.printf("SPD: %.1f km/h", speed);
+
+  display.drawLine(0, 49, 127, 49, SSD1306_WHITE);
+  display.setCursor(0, 53);
+  display.print(status);
+  display.display();
+}
+
+void runI2CScanner() {
+  Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
+  for (byte address = 1; address < 127; address++) {
+    Wire.beginTransmission(address);
+    if (Wire.endTransmission() == 0) {
+      if (address == 0x3C || address == 0x3D) {
+        oledFound = true;
+        oledAddress = address;
+        return;
+      }
+    }
+  }
+}
+
+void beep(int frequency, int durationMs) {
+  tone(BUZZER_PIN, frequency, durationMs);
+  delay(durationMs);
+  noTone(BUZZER_PIN);
+}

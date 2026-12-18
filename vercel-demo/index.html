@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPS SOS — หน้าเทส/เดโม</title>
+<meta name="claude:search" content="หน้าเทสและเดโมอุปกรณ์ GPS SOS ฉุกเฉิน จำลองการจับสัญญาณดาวเทียมจนได้พิกัด แล้วกดปุ่มขอความช่วยเหลือเพื่อส่งตำแหน่ง มีแผนที่จริงปักหมุดและผังการต่อสาย XIAO ESP32-C3 กับ GPS ATGM336H ใช้โชว์นำเสนอได้โดยไม่ต้องมีฮาร์ดแวร์">
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+  :root{--bg:#0b1020;--card:#111831;--line:#223052;--mut:#8ea0c0;--txt:#e8edf7}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,"Segoe UI",sans-serif;background:var(--bg);color:var(--txt)}
+  .wrap{max-width:720px;margin:0 auto;padding:16px;display:grid;gap:12px}
+  h1{font-size:1.15rem;margin:0;display:flex;align-items:center;gap:8px}
+  .sub{color:var(--mut);font-size:.8rem;margin-top:2px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+  .big{text-align:center;padding:16px}
+  .num{font-size:52px;font-weight:700;line-height:1}
+  .bar{height:9px;background:#1e2a4a;border-radius:6px;overflow:hidden;margin:10px 0}
+  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#f2c25c,#5cf2a0);transition:width .4s}
+  .pill{display:inline-block;padding:6px 14px;border-radius:999px;font-weight:600;font-size:.85rem;background:#5c3b0f;color:#f2c25c}
+  .pill.ok{background:#0f5132;color:#5cf2a0}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+  .stat{background:#0e1526;border:1px solid var(--line);border-radius:10px;padding:10px}
+  .k{font-size:.72rem;color:var(--mut)}.v{font-size:1.05rem;font-weight:700;font-family:monospace;margin-top:2px}
+  #map{height:260px;border-radius:12px;overflow:hidden}
+  a.map{display:flex;align-items:center;justify-content:center;gap:6px;background:#1d4ed8;color:#fff;text-decoration:none;padding:11px;border-radius:10px;font-weight:600;margin-top:10px}
+  button{width:100%;font-family:inherit;font-weight:700;border:none;border-radius:12px;cursor:pointer}
+  .sos{padding:16px;background:#A32D2D;color:#fff;font-size:1.05rem;margin-top:10px}
+  .reset{padding:9px;background:transparent;border:1px solid var(--line);color:var(--mut);font-size:.8rem;margin-top:10px}
+  .alert{display:none;margin-top:10px;background:#0f5132;border:1px solid #1a7a4a;border-radius:12px;padding:14px;font-size:.9rem;line-height:1.6}
+  .alert a{color:#9fe1cb}
+  table{width:100%;border-collapse:collapse;font-size:.85rem}
+  td{padding:6px 4px;border-bottom:1px solid var(--line)}
+  td:first-child{color:var(--mut)}
+  .tag{font-size:.65rem;background:#5c3b0f;color:#f2c25c;padding:2px 8px;border-radius:999px;vertical-align:middle}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <h1>🛰️ GPS SOS <span class="tag">หน้าเทส / เดโม</span></h1>
+    <div class="sub">จำลองการทำงานอุปกรณ์จริง · ไม่ต้องมีฮาร์ดแวร์ · แชร์ลิงก์ได้</div>
+  </div>
+
+  <div class="card big">
+    <div class="num" id="sat">0</div>
+    <div class="sub">ดาวเทียมที่มองเห็น</div>
+    <div class="bar"><i id="bar"></i></div>
+    <div class="pill" id="fix">⏳ กำลังค้นหา…</div>
+    <div class="grid">
+      <div class="stat"><div class="k">ใช้คำนวณ</div><div class="v" id="used">0</div></div>
+      <div class="stat"><div class="k">HDOP</div><div class="v" id="hdop">–</div></div>
+      <div class="stat"><div class="k">ละติจูด</div><div class="v" id="lat">–</div></div>
+      <div class="stat"><div class="k">ลองจิจูด</div><div class="v" id="lng">–</div></div>
+    </div>
+    <a class="map" id="maplink" href="#" target="_blank" style="opacity:.4;pointer-events:none">🗺️ เปิดใน Google Maps</a>
+    <button class="sos" id="sos">🆘 กดขอความช่วยเหลือ (SOS)</button>
+    <div class="alert" id="alertBox"></div>
+    <button class="reset" id="reset">↻ เริ่มจำลองใหม่</button>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:8px">📍 ตำแหน่งบนแผนที่จริง</div>
+    <div id="map"></div>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:8px">🔌 ผังการต่อสาย (XIAO C3 + ATGM336H + ปุ่ม)</div>
+    <table>
+      <tr><td>GPS VCC</td><td>→ 3V3 ⚠️ (ห้าม 5V)</td></tr>
+      <tr><td>GPS GND</td><td>→ GND</td></tr>
+      <tr><td>GPS TX</td><td>→ D5 (GPIO7)</td></tr>
+      <tr><td>GPS RX</td><td>→ D4 (GPIO6)</td></tr>
+      <tr><td>ปุ่ม ขา1</td><td>→ D1 (GPIO3)</td></tr>
+      <tr><td>ปุ่ม ขา2</td><td>→ GND</td></tr>
+    </table>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function(){
+  var LAT=16.430463, LNG=102.863565, HDOP=0.7;
+  var $=function(id){return document.getElementById(id)};
+  var map=L.map('map',{zoomControl:true}).setView([LAT,LNG],15);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+  var marker=null;
+  var n=0, fixed=false, timer=null;
+
+  function start(){
+    n=0; fixed=false; clearInterval(timer);
+    $('alertBox').style.display='none';
+    $('maplink').style.opacity=.4; $('maplink').style.pointerEvents='none'; $('maplink').href='#';
+    $('used').textContent='0'; $('hdop').textContent='–'; $('lat').textContent='–'; $('lng').textContent='–';
+    $('fix').className='pill'; $('fix').textContent='⏳ กำลังค้นหา…';
+    if(marker){ map.removeLayer(marker); marker=null; }
+    timer=setInterval(function(){
+      n++; $('sat').textContent=n; $('bar').style.width=Math.min(100,n*4.3)+'%';
+      if(n>=4 && !fixed){
+        fixed=true;
+        $('fix').className='pill ok'; $('fix').textContent='✅ ได้พิกัดแล้ว (FIX)';
+        $('hdop').textContent=HDOP.toFixed(1);
+        $('lat').textContent=LAT.toFixed(6); $('lng').textContent=LNG.toFixed(6);
+        $('maplink').href='https://www.google.com/maps?q='+LAT+','+LNG;
+        $('maplink').style.opacity=1; $('maplink').style.pointerEvents='auto';
+        marker=L.marker([LAT,LNG]).addTo(map).bindPopup('📍 ตำแหน่งอุปกรณ์ SOS').openPopup();
+      }
+      if(fixed) $('used').textContent=Math.min(20,n-3);
+      if(n>=23) clearInterval(timer);
+    },180);
+  }
+  $('sos').onclick=function(){
+    var t=new Date().toLocaleTimeString('th-TH');
+    var b=$('alertBox'); b.style.display='block';
+    if(fixed){
+      b.style.background='#0f5132'; b.style.borderColor='#1a7a4a';
+      b.innerHTML='<b>🆘 ส่งขอความช่วยเหลือแล้ว!</b><br>พิกัด: '+LAT.toFixed(6)+', '+LNG.toFixed(6)+'<br>เวลา: '+t+'<br><a href="https://www.google.com/maps?q='+LAT+','+LNG+'" target="_blank">เปิดแผนที่ตำแหน่งผู้ขอความช่วยเหลือ</a>';
+    }else{
+      b.style.background='#5c3b0f'; b.style.borderColor='#8a5a1a';
+      b.innerHTML='<b>⚠️ ส่งแจ้งเหตุแล้ว (ยังไม่มีพิกัด)</b><br>รอ GPS จับดาวให้ครบก่อน<br>เวลา: '+t;
+    }
+  };
+  $('reset').onclick=start;
+  start();
+})();
+</script>
+</body>
+</html>

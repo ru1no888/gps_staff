@@ -1,0 +1,125 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "ESP32 GPS Emergency SOS Monitoring API",
+    "version": "1.0.0",
+    "description": "REST API and WebSocket specification for emergency SOS alert tracking and Google Maps dashboard"
+  },
+  "paths": {
+    "/api/alert": {
+      "post": {
+        "summary": "Send emergency SOS alert from ESP32 hardware or simulator",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "device_id",
+                  "latitude",
+                  "longitude"
+                ],
+                "properties": {
+                  "device_id": {
+                    "type": "string",
+                    "example": "ESP32C3-01"
+                  },
+                  "alert_type": {
+                    "type": "string",
+                    "enum": [
+                      "SOS_BUTTON",
+                      "FALL_DETECTED",
+                      "MANUAL_PING"
+                    ],
+                    "example": "SOS_BUTTON"
+                  },
+                  "latitude": {
+                    "type": "number",
+                    "format": "float",
+                    "example": 16.4322
+                  },
+                  "longitude": {
+                    "type": "number",
+                    "format": "float",
+                    "example": 102.8369
+                  },
+                  "altitude": {
+                    "type": "number",
+                    "example": 165.2
+                  },
+                  "speed_kmh": {
+                    "type": "number",
+                    "example": 0.0
+                  },
+                  "satellites": {
+                    "type": "integer",
+                    "example": 11
+                  },
+                  "hdop": {
+                    "type": "number",
+                    "example": 0.95
+                  },
+                  "gps_fix": {
+                    "type": "boolean",
+                    "example": true
+                  },
+                  "battery_level": {
+                    "type": "integer",
+                    "example": 92
+                  },
+                  "notes": {
+                    "type": "string",
+                    "example": "SOS button pressed by user"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Alert received and broadcasted to dashboard clients"
+          },
+          "400": {
+            "description": "Invalid payload or missing coordinates"
+          }
+        }
+      }
+    },
+    "/api/alerts": {
+      "get": {
+        "summary": "List all recent emergency alerts",
+        "responses": {
+          "200": {
+            "description": "Array of alert records"
+          }
+        }
+      }
+    },
+    "/api/alerts/latest": {
+      "get": {
+        "summary": "Get the single latest emergency alert",
+        "responses": {
+          "200": {
+            "description": "Latest alert record"
+          }
+        }
+      }
+    },
+    "/api/alerts/{id}/resolve": {
+      "post": {
+        "summary": "Acknowledge and mark an emergency alert as resolved",
+        "responses": {
+          "200": {
+            "description": "Alert updated"
+          }
+        }
+      }
+    },
+    "/ws": {
+      "summary": "WebSocket Realtime Channel for instant siren and marker updates on dashboard",
+      "protocol": "ws://localhost:3000/ws"
+    }
+  }
+}

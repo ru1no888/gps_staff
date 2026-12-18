@@ -1,0 +1,12 @@
+﻿Module,Module_Pin,ESP32C3_GPIO,Direction,Protocol,Description
+NEO-6M GPS,TX,GPIO 4,Input to ESP32,UART1 (RX),Serial GPS NMEA data reception (9600 Baud)
+NEO-6M GPS,RX,GPIO 5,Output from ESP32,UART1 (TX),Serial command transmission to GPS module
+NEO-6M GPS,VCC,3.3V / 5V,Power,DC Power,Main power input for GPS receiver
+NEO-6M GPS,GND,GND,Ground,Common Ground,Common reference ground
+OLED SSD1306,SDA,GPIO 6,Bidirectional,I2C (SDA),Display data transmission (Wire I2C)
+OLED SSD1306,SCL,GPIO 7,Output from ESP32,I2C (SCL),Display clock line (Wire I2C)
+OLED SSD1306,VCC,3.3V,Power,DC Power,OLED screen power supply
+OLED SSD1306,GND,GND,Ground,Common Ground,Common reference ground
+SOS Button,BOOT / External,GPIO 9,Input (Pull-up),Digital GPIO,"Emergency SOS trigger button (Active-LOW, pull-up)"
+Status LED,Onboard LED,GPIO 8,Output,Digital GPIO,Status indicator LED (Active-LOW on Super Mini)
+Alert Buzzer,Positive (+),GPIO 3,Output,PWM / Digital,Emergency siren audio buzzer output

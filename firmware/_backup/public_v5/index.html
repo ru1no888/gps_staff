@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ศูนย์รับแจ้งเหตุฉุกเฉิน — ระบบติดตามและแจ้งเหตุ SOS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- ============ ส่วนหัว ============ -->
+  <header class="header">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></svg>
+      </div>
+      <div>
+        <div class="brand-title">ศูนย์รับแจ้งเหตุฉุกเฉิน</div>
+        <div class="brand-sub">ติดตามตำแหน่งและรับแจ้งเหตุ SOS จากอุปกรณ์พกพา</div>
+      </div>
+    </div>
+    <div class="header-right">
+      <div class="conn" id="conn"><span class="conn-dot"></span><span id="connText">กำลังเชื่อมต่อ</span></div>
+      <button class="btn btn-head btn-sound" id="btnSound" title="กดหนึ่งครั้งเพื่อให้เบราว์เซอร์เล่นเสียงไซเรนได้">🔈 เปิดเสียงเตือน</button>
+      <div class="clock">
+        <div id="clockTime">--:--:--</div>
+        <div id="clockDate" class="clock-date">-</div>
+      </div>
+      <details class="user-menu" id="userMenu">
+        <summary>
+          <span class="user-avatar" id="meAvatar">?</span>
+          <span class="user-text"><b id="meName">-</b><small id="meRole">-</small></span>
+          <span class="caret">▾</span>
+        </summary>
+        <div class="menu">
+          <button type="button" id="mHelp">❓ วิธีใช้งาน</button>
+          <button type="button" id="mPassword">🔑 เปลี่ยนรหัสผ่าน</button>
+          <button type="button" id="mUsers" hidden>👥 จัดการบัญชีเจ้าหน้าที่</button>
+          <button type="button" id="mKeys" hidden>🔑 API key อุปกรณ์</button>
+          <hr>
+          <button type="button" id="mLogout" class="danger">↩ ออกจากระบบ</button>
+        </div>
+      </details>
+    </div>
+  </header>
+
+  <!-- แถบเตือนอุปกรณ์ขาดการเชื่อมต่อ -->
+  <div class="offline-bar" id="offlineBar" hidden></div>
+
+  <!-- ============ สรุปตัวเลข ============ -->
+  <section class="kpis">
+    <div class="kpi kpi-red"><div class="kpi-num" id="kpiNew">0</div><div class="kpi-label">รอรับเรื่อง</div></div>
+    <div class="kpi kpi-amber"><div class="kpi-num" id="kpiProgress">0</div><div class="kpi-label">กำลังดำเนินการ</div></div>
+    <div class="kpi kpi-green"><div class="kpi-num" id="kpiDone">0</div><div class="kpi-label">ปิดเหตุวันนี้</div></div>
+    <div class="kpi kpi-blue"><div class="kpi-num" id="kpiOnline">0/0</div><div class="kpi-label">อุปกรณ์ออนไลน์</div></div>
+    <div class="kpi-actions">
+      <span class="hotline-label">สายด่วน</span>
+      <a class="btn btn-hot" href="tel:191">🚓 191 ตำรวจ</a>
+      <a class="btn btn-hot" href="tel:1669">🚑 1669 การแพทย์</a>
+      <a class="btn btn-hot" href="tel:1300">🤝 1300 พม.</a>
+      <button class="btn btn-test" id="btnTest">🧪 โหมดทดสอบ</button>
+    </div>
+  </section>
+
+  <!-- ============ เนื้อหาหลัก ============ -->
+  <main class="main">
+    <!-- คิวเหตุ / รายชื่อผู้ใช้อุปกรณ์ -->
+    <section class="col col-queue card">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="incidents" role="tab">เหตุฉุกเฉิน <span class="tab-count" id="tabIncidentCount">0</span></button>
+        <button class="tab" data-tab="patients" role="tab">ผู้ใช้อุปกรณ์ <span class="tab-count" id="tabPatientCount">0</span></button>
+      </div>
+
+      <!-- แยกหมวดเคส -->
+      <div class="cats" id="catBar" aria-label="หมวดเคส"></div>
+
+      <div class="tab-pane" id="paneIncidents">
+        <div class="filters">
+          <button class="chip-btn active" data-filter="open">กำลังดำเนินการ</button>
+          <button class="chip-btn" data-filter="closed">ปิดแล้ว</button>
+          <button class="chip-btn" data-filter="all">ทั้งหมด</button>
+        </div>
+        <div id="incidentList" class="list"></div>
+      </div>
+
+      <div class="tab-pane" id="panePatients" hidden>
+        <div id="patientList" class="list"></div>
+      </div>
+    </section>
+
+    <!-- แผนที่ -->
+    <section class="col col-map card">
+      <div id="map"></div>
+      <div class="map-bar">
+        <div class="seg">
+          <button class="seg-btn active" id="layerRoad">แผนที่</button>
+          <button class="seg-btn" id="layerSat">ภาพถ่ายดาวเทียม</button>
+        </div>
+        <label class="check"><input type="checkbox" id="followToggle" checked> ติดตามอัตโนมัติ</label>
+        <label class="check"><input type="checkbox" id="facToggle" checked> 🏥 รพ./ตำรวจ</label>
+        <label class="check"><input type="checkbox" id="villageToggle" checked> 🏘️ หมู่บ้าน</label>
+      </div>
+      <div class="legend" id="legend"></div>
+      <div class="map-wait" id="mapWait">
+        <div class="spinner"></div>
+        <b>รอสัญญาณจากอุปกรณ์</b>
+        <small>เปิดอุปกรณ์และเชื่อมต่อ WiFi วงเดียวกับเครื่องนี้</small>
+      </div>
+    </section>
+
+    <!-- รายละเอียด -->
+    <section class="col col-detail card" id="detail">
+      <div class="detail-empty">
+        <div class="detail-empty-icon">🩺</div>
+        <b>เลือกเหตุหรือผู้ใช้อุปกรณ์</b>
+        <span>เพื่อดูข้อมูล ตำแหน่ง และขั้นตอนการช่วยเหลือ</span>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ หน้าต่างแจ้งเหตุใหม่ ============ -->
+  <div class="modal-back" id="sosModal" hidden>
+    <div class="modal modal-sos" role="alertdialog" aria-labelledby="sosHead">
+      <div class="sos-head" id="sosHead">
+        <span class="sos-pulse"></span> <span id="sosTitle">แจ้งเหตุฉุกเฉินเข้ามาใหม่</span>
+        <span class="sos-more" id="sosMore"></span>
+      </div>
+      <div class="sos-body">
+        <div class="sos-cat" id="sosCat"></div>
+        <div class="sos-name" id="sosName">-</div>
+        <div class="sos-sub" id="sosSub">-</div>
+        <div class="sos-info">
+          <div><span>เวลาแจ้ง</span><b id="sosTime">-</b></div>
+          <div><span>รอมาแล้ว</span><b id="sosWait" class="mono">00:00</b></div>
+          <div><span>ตำแหน่ง</span><b id="sosLoc">-</b></div>
+        </div>
+        <div class="sos-cond" id="sosCond" hidden></div>
+        <div class="sos-proto" id="sosProto"></div>
+      </div>
+      <div class="sos-foot">
+        <button class="btn btn-ghost" id="sosLater">ดูภายหลัง</button>
+        <button class="btn btn-danger btn-lg" id="sosAccept">รับเรื่อง</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ หน้าต่างยืนยัน ============ -->
+  <div class="modal-back" id="confirmModal" hidden>
+    <div class="modal modal-confirm" role="dialog" aria-labelledby="cfTitle">
+      <div class="modal-head"><b id="cfTitle">ยืนยัน</b></div>
+      <div class="cf-body" id="cfBody"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" id="cfCancel">ยกเลิก</button>
+        <button type="button" class="btn btn-primary" id="cfOk">ยืนยัน</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ ฟอร์มลงทะเบียนผู้ใช้อุปกรณ์ ============ -->
+  <div class="modal-back" id="patientModal" hidden>
+    <form class="modal" id="patientForm" autocomplete="off">
+      <div class="modal-head">
+        <b>ลงทะเบียนผู้ใช้อุปกรณ์</b>
+        <span class="muted" id="pfDevice">-</span>
+      </div>
+      <div class="form-grid">
+        <div class="span2 pf-section">1. หมวดเคส</div>
+        <div class="span2 cat-pick" id="pfCats"></div>
+
+        <div class="span2 pf-section">2. ข้อมูลผู้ใช้อุปกรณ์</div>
+        <label class="span2">ชื่อ-นามสกุล<input name="patient_name" maxlength="100" required placeholder="เช่น นางสาวสมใจ ใจดี"></label>
+        <label>อายุ (ปี)<input name="age" inputmode="numeric" maxlength="3"></label>
+        <label>กรุ๊ปเลือด
+          <select name="blood_type"><option value="">ไม่ทราบ</option><option>A</option><option>B</option><option>AB</option><option>O</option></select>
+        </label>
+        <label class="span2">โรคประจำตัว / แพ้ยา / ข้อควรระวัง<textarea name="conditions" rows="2" maxlength="200" placeholder="เช่น เบาหวาน แพ้ยาเพนิซิลลิน / ผู้ก่อเหตุอยู่บ้านเดียวกัน โทรแล้วพูดสั้น ๆ"></textarea></label>
+        <label>เบอร์โทรผู้ใช้อุปกรณ์<input name="phone" type="tel" maxlength="20"></label>
+        <label>ที่อยู่ / จุดสังเกต<input name="address" maxlength="200"></label>
+        <label>ผู้ติดต่อฉุกเฉิน<input name="emergency_contact" maxlength="100" placeholder="ชื่อ (ความสัมพันธ์)"></label>
+        <label>เบอร์ผู้ติดต่อฉุกเฉิน<input name="emergency_phone" type="tel" maxlength="20"></label>
+
+        <div class="span2 pf-section">3. ความยินยอม</div>
+        <label class="span2 consent">
+          <input type="checkbox" name="consent" value="yes" required>
+          <span>ผู้รับอุปกรณ์<b>ยินยอม</b>ให้ระบบเก็บตำแหน่ง ข้อมูลส่วนตัว และข้อมูลสุขภาพ เพื่อใช้ช่วยเหลือในเหตุฉุกเฉินเท่านั้น และได้รับคำอธิบายวิธีใช้อุปกรณ์แล้ว</span>
+        </label>
+        <label>วันที่ให้ความยินยอม<input name="consent_date" type="date"></label>
+        <label>เจ้าหน้าที่ผู้รับความยินยอม<input name="consent_witness" maxlength="60"></label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" id="pfCancel">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary">บันทึกข้อมูล</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- ============ โหมดทดสอบ ============ -->
+  <div class="modal-back" id="testModal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-labelledby="testTitle">
+      <div class="modal-head test-head"><b id="testTitle">🧪 โหมดทดสอบ</b><button type="button" class="x-btn" data-close="testModal" aria-label="ปิด">✕</button></div>
+      <div class="test-body">
+        <p class="test-note">ใช้ฝึกและสาธิตการรับแจ้งเหตุ <b>โดยไม่ต้องมีอุปกรณ์จริง</b> — เหตุทดสอบจะมีป้าย <span class="test-tag">ทดสอบ</span> และไม่ส่งแจ้งเตือนออกนอกระบบ</p>
+        <div class="test-step"><span class="num">1</span> เลือกหมวดเคสที่จะทดสอบ</div>
+        <div class="cat-pick" id="testCats"></div>
+        <button type="button" class="test-act act-random" id="tRandom"><span>🎲</span><b>สุ่มทุกอย่าง แล้วแจ้งเหตุ</b><small>สุ่มหมวด ชื่อ อายุ โรคประจำตัว เบอร์ และตำแหน่งบนแผนที่ แล้วแจ้งเหตุทันที (ไม่ต้องเลือกหมวด)</small></button>
+        <div class="test-step"><span class="num">2</span> หรือเลือกสิ่งที่จะจำลองเองตามหมวดด้านบน</div>
+        <div class="test-actions">
+          <button type="button" class="test-act act-sos" id="tSos"><span>🚨</span><b>จำลองกดปุ่ม SOS</b><small>สร้างผู้ทดสอบใหม่ แล้วแจ้งเหตุทันที (มีเสียงไซเรน)</small></button>
+          <button type="button" class="test-act" id="tDevice"><span>📍</span><b>เพิ่มอุปกรณ์จำลอง</b><small>ผู้ทดสอบเดินไปมาบนแผนที่ ยังไม่แจ้งเหตุ</small></button>
+        </div>
+        <div class="test-step"><span class="num">3</span> อุปกรณ์จำลองที่มีอยู่</div>
+        <div id="testDevices" class="test-devs"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost danger-txt" id="tClear">🧹 ลบข้อมูลทดสอบทั้งหมด</button>
+        <span style="flex:1"></span>
+        <button type="button" class="btn btn-primary" data-close="testModal">เสร็จสิ้น</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ วิธีใช้งาน ============ -->
+  <div class="modal-back" id="helpModal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-labelledby="helpTitle">
+      <div class="modal-head"><b id="helpTitle">❓ วิธีใช้งานสำหรับเจ้าหน้าที่</b><button type="button" class="x-btn" data-close="helpModal" aria-label="ปิด">✕</button></div>
+      <div class="help-body">
+        <div class="help-pre">ก่อนเริ่มเวร: กด <b>🔈 เปิดเสียงเตือน</b> ที่แถบด้านบน 1 ครั้ง (เบราว์เซอร์จะยังไม่ส่งเสียงจนกว่าจะกด)</div>
+        <ol class="help-steps">
+          <li><b>มีเหตุเข้า</b><span>หน้าต่างสีตามหมวดเด้งขึ้นพร้อมไซเรน กด <b>รับเรื่อง</b></span></li>
+          <li><b>โทรกลับยืนยัน</b><span>กดโทร แล้วบันทึกผล: ปลอดภัย / ต้องการช่วยเหลือ / ไม่รับสาย ระบบจะแนะนำขั้นต่อไป</span></li>
+          <li><b>ส่งทีมช่วยเหลือ</b><span>ทำตามแนวทางของหมวด เช่น จิตเวชโทร 191 ก่อน, ฉุกเฉินการแพทย์โทร 1669</span></li>
+          <li><b>ปิดเหตุ</b><span>เลือกผล: ช่วยเหลือเรียบร้อย / กดผิด / ส่งต่อ แล้วเขียนบันทึกเหตุการณ์</span></li>
+        </ol>
+        <div class="help-legend" id="helpLegend"></div>
+        <p class="muted small">ลองฝึกได้ที่ปุ่ม <b>🧪 โหมดทดสอบ</b> — ไม่กระทบเหตุจริง และลบทิ้งได้ทั้งหมด</p>
+      </div>
+      <div class="modal-foot"><button type="button" class="btn btn-primary" data-close="helpModal">เข้าใจแล้ว</button></div>
+    </div>
+  </div>
+
+  <!-- ============ เปลี่ยนรหัสผ่าน ============ -->
+  <div class="modal-back" id="pwModal" hidden>
+    <form class="modal modal-confirm" id="pwForm" autocomplete="off">
+      <div class="modal-head"><b>🔑 เปลี่ยนรหัสผ่าน</b></div>
+      <div class="form-grid one">
+        <label>รหัสผ่านเดิม<input name="old_password" type="password" required autocomplete="current-password"></label>
+        <label>รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)<input name="new_password" type="password" minlength="8" required autocomplete="new-password"></label>
+        <label>ยืนยันรหัสผ่านใหม่<input name="new_password2" type="password" minlength="8" required autocomplete="new-password"></label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close="pwModal">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary">บันทึกรหัสใหม่</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- ============ API key อุปกรณ์ (ผู้ดูแล) ============ -->
+  <div class="modal-back" id="keysModal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-labelledby="keysTitle">
+      <div class="modal-head"><b id="keysTitle">🔑 API key สำหรับอุปกรณ์</b><button type="button" class="x-btn" data-close="keysModal" aria-label="ปิด">✕</button></div>
+      <div class="keys-body">
+        <div class="key-note" id="keyEnforce"></div>
+        <div id="keyList" class="key-list"></div>
+        <form id="keyForm" class="user-add" autocomplete="off">
+          <div class="pf-section">+ สร้างคีย์ใหม่</div>
+          <div class="form-grid">
+            <label>ชื่อ / คำอธิบาย<input name="label" required maxlength="60" placeholder="เช่น กล่องบ้านยายสมใจ"></label>
+            <label>ผูกกับรหัสอุปกรณ์ (ไม่บังคับ)<input name="device_id" maxlength="64" placeholder="เช่น BOX-01 (เว้นว่าง = ใช้ได้ทุกกล่อง)"></label>
+          </div>
+          <div class="btn-row"><button type="submit" class="btn btn-primary">สร้างคีย์</button></div>
+        </form>
+        <details class="key-how">
+          <summary>วิธีให้อุปกรณ์ส่งข้อมูลพร้อมคีย์</summary>
+          <p>ให้อุปกรณ์แนบคีย์มากับทุกคำขอ เป็น HTTP header:</p>
+          <pre id="keyExample">x-api-key: &lt;คีย์ของคุณ&gt;</pre>
+          <p class="muted small">บน ESP32 (โค้ด Arduino): <code>http.addHeader("x-api-key", "คีย์ของคุณ");</code> ก่อน <code>http.POST(...)</code></p>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ แสดงคีย์ที่เพิ่งสร้าง (ครั้งเดียว) ============ -->
+  <div class="modal-back" id="newKeyModal" hidden>
+    <div class="modal modal-confirm" role="dialog">
+      <div class="modal-head"><b>✅ สร้างคีย์แล้ว</b></div>
+      <div class="cf-body">
+        <p class="warn-txt">คัดลอกคีย์นี้ไปตั้งในอุปกรณ์ทันที — จะแสดงเต็มแค่ครั้งเดียว ปิดแล้วดูซ้ำไม่ได้</p>
+        <div class="key-show"><code id="newKeyValue">-</code><button type="button" class="btn btn-sm btn-primary" id="newKeyCopy">คัดลอก</button></div>
+      </div>
+      <div class="modal-foot"><button type="button" class="btn btn-primary" data-close="newKeyModal">บันทึกคีย์แล้ว ปิดหน้าต่าง</button></div>
+    </div>
+  </div>
+
+  <!-- ============ จัดการบัญชี (ผู้ดูแล) ============ -->
+  <div class="modal-back" id="usersModal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-labelledby="usersTitle">
+      <div class="modal-head"><b id="usersTitle">👥 บัญชีเจ้าหน้าที่</b><button type="button" class="x-btn" data-close="usersModal" aria-label="ปิด">✕</button></div>
+      <div class="users-body">
+        <div id="userList" class="user-list"></div>
+        <form id="userForm" class="user-add" autocomplete="off">
+          <div class="pf-section">+ เพิ่มบัญชีใหม่</div>
+          <div class="form-grid">
+            <label>ชื่อ-นามสกุล<input name="name" required maxlength="60" placeholder="เช่น พยาบาลวิชาชีพ ก."></label>
+            <label>ชื่อผู้ใช้ (ภาษาอังกฤษ)<input name="username" required pattern="[A-Za-z0-9._\-]{3,32}" placeholder="เช่น nurse01"></label>
+            <label>รหัสผ่านเริ่มต้น (อย่างน้อย 8 ตัว)<input name="password" type="text" minlength="8" required autocomplete="new-password"></label>
+            <label>สิทธิ์
+              <select name="role"><option value="staff">เจ้าหน้าที่ (รับแจ้งเหตุ)</option><option value="admin">ผู้ดูแลระบบ (จัดการบัญชีได้)</option></select>
+            </label>
+          </div>
+          <div class="btn-row"><button type="submit" class="btn btn-primary">เพิ่มบัญชี</button></div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="facilities.js"></script>
+  <script src="village-model.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

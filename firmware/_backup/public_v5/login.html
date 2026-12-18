@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>เข้าสู่ระบบ — ศูนย์รับแจ้งเหตุฉุกเฉิน</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="login-page">
+  <main class="login-wrap">
+    <section class="login-side">
+      <div class="login-logo"><svg viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></svg></div>
+      <h1>ศูนย์รับแจ้งเหตุฉุกเฉิน</h1>
+      <p>ระบบติดตามตำแหน่งและรับแจ้งเหตุ SOS จากอุปกรณ์พกพา สำหรับเจ้าหน้าที่ศูนย์</p>
+      <ul class="login-points">
+        <li>🛡️ แยกหมวดเคส พร้อมแนวทางของแต่ละหมวด</li>
+        <li>📞 โทรกลับยืนยันเหตุก่อนส่งทีม กันการกดผิด</li>
+        <li>📍 เห็นตำแหน่งผู้ใช้อุปกรณ์แบบเรียลไทม์</li>
+      </ul>
+    </section>
+
+    <section class="login-card">
+      <!-- เข้าสู่ระบบ -->
+      <form id="loginForm" autocomplete="on" hidden>
+        <h2>เข้าสู่ระบบ</h2>
+        <p class="muted">ใช้บัญชีเจ้าหน้าที่ที่ได้รับจากผู้ดูแลระบบ</p>
+        <label>ชื่อผู้ใช้<input name="username" autocomplete="username" required autofocus></label>
+        <label>รหัสผ่าน
+          <span class="pw-field"><input name="password" type="password" autocomplete="current-password" required><button type="button" class="pw-eye" aria-label="แสดงรหัสผ่าน">👁</button></span>
+        </label>
+        <div class="login-err" id="loginErr" hidden></div>
+        <button class="btn btn-primary btn-lg btn-block" type="submit">เข้าสู่ระบบ</button>
+        <p class="login-foot">ลืมรหัสผ่าน? ติดต่อผู้ดูแลระบบของศูนย์เพื่อตั้งรหัสใหม่</p>
+      </form>
+
+      <!-- ตั้งค่าครั้งแรก -->
+      <form id="setupForm" autocomplete="off" hidden>
+        <h2>ตั้งค่าครั้งแรก</h2>
+        <p class="muted">ยังไม่มีบัญชีในระบบ — สร้าง<b>บัญชีผู้ดูแลระบบ</b>ก่อน แล้วค่อยเพิ่มบัญชีเจ้าหน้าที่คนอื่นภายหลัง</p>
+        <label>ชื่อ-นามสกุล<input name="name" required maxlength="60" placeholder="เช่น พยาบาลสมใจ ใจดี"></label>
+        <label>ชื่อผู้ใช้ (ภาษาอังกฤษ)<input name="username" required pattern="[A-Za-z0-9._\-]{3,32}" placeholder="เช่น somjai" autocomplete="username"></label>
+        <label>รหัสผ่าน (อย่างน้อย 8 ตัว)
+          <span class="pw-field"><input name="password" type="password" minlength="8" required autocomplete="new-password"><button type="button" class="pw-eye" aria-label="แสดงรหัสผ่าน">👁</button></span>
+        </label>
+        <label>ยืนยันรหัสผ่าน<input name="password2" type="password" minlength="8" required autocomplete="new-password"></label>
+        <div class="login-err" id="setupErr" hidden></div>
+        <button class="btn btn-primary btn-lg btn-block" type="submit">สร้างบัญชีและเข้าสู่ระบบ</button>
+      </form>
+
+      <!-- ตั้งค่าครั้งแรกต้องทำที่เครื่องเซิร์ฟเวอร์ -->
+      <div id="setupRemote" hidden>
+        <h2>ยังไม่ได้ตั้งค่าระบบ</h2>
+        <p>ต้องสร้างบัญชีผู้ดูแลระบบครั้งแรกจาก<b>เครื่องที่รันเซิร์ฟเวอร์</b> โดยเปิด <code>http://localhost:3000</code> บนเครื่องนั้น</p>
+      </div>
+    </section>
+  </main>
+  <script src="login.js"></script>
+</body>
+</html>

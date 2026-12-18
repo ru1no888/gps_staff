@@ -1,0 +1,345 @@
+/**
+ * ==============================================================================
+ * โค้ดทดสอบระบบ: ESP32-C3 GPS Emergency SOS System (Copy-Paste Ready)
+ * บอร์ด: ESP32-C3 (เช่น ESP32-C3 Super Mini, DevKitC-02)
+ * ------------------------------------------------------------------------------
+ * [วิธีต่อสาย Hardware สำหรับ ESP32-C3]:
+ * 1. GPS NEO-6M:
+ *    - TX ของ GPS  ---> ขา GPIO 4 ของ ESP32-C3 (RX1)
+ *    - RX ของ GPS  ---> ขา GPIO 5 ของ ESP32-C3 (TX1)
+ *    - VCC ของ GPS ---> ขา 3.3V หรือ 5V
+ *    - GND ของ GPS ---> ขา GND
+ * 2. จอ OLED SSD1306 (ถ้ามี):
+ *    - SDA ของจอ   ---> ขา GPIO 6
+ *    - SCL ของจอ   ---> ขา GPIO 7
+ *    - VCC / GND   ---> 3.3V / GND
+ * 3. ปุ่มกดฉุกเฉิน SOS:
+ *    - สามารถกดปุ่ม BOOT (GPIO 9) บนตัวบอร์ด ESP32-C3 ได้เลย ไม่ต้องต่อสายเพิ่ม!
+ * 4. ไฟ Onboard LED:
+ *    - ขา GPIO 8 บนบอร์ด ESP32-C3 Super Mini
+ * ------------------------------------------------------------------------------
+ * [การตั้งค่าในโปรแกรม Arduino IDE]:
+ * - เมนู Tools -> Board: "ESP32C3 Dev Module"
+ * - เมนู Tools -> USB CDC On Boot: "Enabled" (สำคัญมาก)
+ * - เมนู Tools -> Flash Mode: "DIO"
+ * - ไลบรารีที่ต้องติดตั้ง: TinyGPSPlus, ArduinoJson, Adafruit SSD1306, Adafruit GFX
+ * ==============================================================================
+ */
+
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <HardwareSerial.h>
+#include <TinyGPSPlus.h>
+#include <ArduinoJson.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+// ==========================================
+// 1. ตั้งค่าชื่อ WiFi และที่อยู่ Server
+// ==========================================
+const char* WIFI_SSID     = "YOUR_WIFI_SSID";         // <-- ใส่ชื่อ WiFi ของคุณตรงนี้
+const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";     // <-- ใส่รหัสผ่าน WiFi ตรงนี้
+const char* DEVICE_ID     = "ESP32-C3-SOS-UNIT";
+
+// ที่อยู่เซิร์ฟเวอร์ Web Dashboard (IP ของคอมพิวเตอร์ที่รัน node server.js)
+const char* SERVER_URL    = "http://192.168.1.112:3000/api/alert";
+
+// ==========================================
+// 2. กำหนดขา Hardware Pin ESP32-C3
+// ==========================================
+#define GPS_RX_PIN    4    // GPIO 4 รับข้อมูลจาก GPS TX
+#define GPS_TX_PIN    5    // GPIO 5 ส่งข้อมูลไป GPS RX
+#define GPS_BAUD      9600
+
+#define OLED_SDA_PIN  6    // GPIO 6 SDA
+#define OLED_SCL_PIN  7    // GPIO 7 SCL
+#define SCREEN_WIDTH  128
+#define SCREEN_HEIGHT 64
+
+#define BUTTON_PIN    9    // GPIO 9 = ปุ่ม BOOT บนบอร์ด
+#define LED_PIN       8    // GPIO 8 = ไฟ Onboard LED
+#define BUZZER_PIN    3    // GPIO 3 = ลำโพง Buzzer
+
+#define LED_ON        LOW  // ESP32-C3 Super Mini Active-LOW
+#define LED_OFF       HIGH
+
+TinyGPSPlus gps;
+HardwareSerial gpsSerial(1); // ใช้งาน UART1 สำหรับ ESP32-C3
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+bool oledFound = false;
+uint8_t oledAddress = 0x3C;
+int lastButtonState = HIGH;
+int currentButtonState = HIGH;
+unsigned long lastDebounceTime = 0;
+const unsigned long DEBOUNCE_DELAY = 50;
+unsigned long lastTriggerTime = 0;
+const unsigned long TRIGGER_COOLDOWN = 3000;
+
+double lastValidLat = 13.75630;
+double lastValidLng = 100.50180;
+bool hasEverFixed = false;
+unsigned long gpsBytesReceived = 0;
+
+void runI2CScanner();
+void connectWiFi();
+void checkButtonPress();
+void checkSerialCommands();
+void triggerSOSAlert(const char* reason = "PHYSICAL_BUTTON");
+bool sendAlertToWebServer(double lat, double lng, double alt, double speed, int sats, double hdop, bool fix, const char* note);
+void updateOled(double lat, double lng, double speed, int sats, bool fix, const char* status);
+void beep(int frequency, int durationMs);
+
+// ==========================================
+// 3. SETUP
+// ==========================================
+void setup() {
+  Serial.begin(115200);
+  delay(1500);
+
+  Serial.println(F("\n========================================================"));
+  Serial.println(F("🚀 เริ่มต้นระบบ ESP32-C3 GPS Emergency SOS System"));
+  Serial.println(F("บอร์ด: ESP32-C3 | UART1 GPS (RX: GPIO 4, TX: GPIO 5)"));
+  Serial.println(F("========================================================"));
+
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LED_OFF);
+
+  // สแกนหาจอ OLED
+  runI2CScanner();
+  if (oledFound) {
+    if (display.begin(SSD1306_SWITCHCAPVCC, oledAddress)) {
+      display.clearDisplay();
+      display.setTextSize(1);
+      display.setTextColor(SSD1306_WHITE);
+      display.setCursor(0, 10);
+      display.println(F("ESP32-C3 SOS TEST"));
+      display.setCursor(0, 30);
+      display.println(F("UART1: GPIO 4/5"));
+      display.setCursor(0, 48);
+      display.println(F("BOOT BUTTON READY!"));
+      display.display();
+      delay(1200);
+    }
+  }
+
+  // เริ่มต้นโมดูล GPS ผ่าน UART1
+  gpsSerial.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+  Serial.printf("[GPS] เริ่มต้น UART1 สำเร็จ (RX: GPIO %d, TX: GPIO %d)\n", GPS_RX_PIN, GPS_TX_PIN);
+
+  // เชื่อมต่อ WiFi
+  connectWiFi();
+
+  // ส่งเสียงพร้อมใช้งาน
+  beep(1200, 150);
+  delay(100);
+  beep(1800, 150);
+
+  Serial.println(F("\n--------------------------------------------------------"));
+  Serial.println(F("🎮 เมนูทดสอบระบบผ่าน Serial Monitor:"));
+  Serial.println(F("   พิมพ์ 'sos'  -> สั่งส่งสัญญาณฉุกเฉินจำลองทันที"));
+  Serial.println(F("   พิมพ์ 'gps'  -> ดูสถานะสัญญาณดาวเทียมสด"));
+  Serial.println(F("   พิมพ์ 'ping' -> ส่งสัญญาณ Ping ทดสอบเข้า Server"));
+  Serial.println(F("   หรือ [กดปุ่ม BOOT (GPIO 9)] บนบอร์ดเพื่อส่ง SOS ทันที!"));
+  Serial.println(F("--------------------------------------------------------\n"));
+
+  updateOled(lastValidLat, lastValidLng, 0.0, 0, false, "READY (PRESS BOOT)");
+}
+
+// ==========================================
+// 4. MAIN LOOP
+// ==========================================
+void loop() {
+  // อ่านข้อมูลพิกัดจากดาวเทียม
+  while (gpsSerial.available() > 0) {
+    char c = gpsSerial.read();
+    gps.encode(c);
+    gpsBytesReceived++;
+  }
+
+  if (gps.location.isValid()) {
+    lastValidLat = gps.location.lat();
+    lastValidLng = gps.location.lng();
+    hasEverFixed = true;
+  }
+
+  // อัปเดตหน้าจอ OLED ทุก 1 วินาที
+  static unsigned long lastOled = 0;
+  if (millis() - lastOled > 1000) {
+    lastOled = millis();
+    double lat = gps.location.isValid() ? gps.location.lat() : lastValidLat;
+    double lng = gps.location.isValid() ? gps.location.lng() : lastValidLng;
+    double spd = gps.speed.isValid() ? gps.speed.kmph() : 0.0;
+    int sats   = gps.satellites.isValid() ? gps.satellites.value() : 0;
+    bool fix   = gps.location.isValid();
+
+    const char* status = fix ? "FIX OK (READY)" : (gpsBytesReceived > 10 ? "SEARCHING SATS..." : "CHECK GPS WIRE!");
+    updateOled(lat, lng, spd, sats, fix, status);
+  }
+
+  // ตรวจจับการกดปุ่ม BOOT บนตัวบอร์ด
+  checkButtonPress();
+
+  // ตรวจจับคำสั่งใน Serial Monitor
+  checkSerialCommands();
+}
+
+// ==========================================
+// 5. ฟังก์ชันสนับสนุนต่างๆ
+// ==========================================
+void runI2CScanner() {
+  Serial.println(F("[I2C] กำลังสแกนหาจอ OLED (SDA=6, SCL=7)..."));
+  Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
+  for (byte address = 1; address < 127; address++) {
+    Wire.beginTransmission(address);
+    if (Wire.endTransmission() == 0) {
+      if (address == 0x3C || address == 0x3D) {
+        oledFound = true;
+        oledAddress = address;
+        Serial.printf("   🎯 ตรวจพบจอ OLED SSD1306 ที่แอดเดรส: 0x%02X!\n", address);
+        return;
+      }
+    }
+  }
+}
+
+void connectWiFi() {
+  Serial.printf("[WiFi] กำลังเชื่อมต่อเข้าเครือข่าย: %s\n", WIFI_SSID);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
+    digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+    delay(200);
+    Serial.print(".");
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    digitalWrite(LED_PIN, LED_ON);
+    Serial.println(F("\n[WiFi] เชื่อมต่อสำเร็จ!"));
+    Serial.printf("[WiFi] IP Address: %s | สัญญาณ: %d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  }
+}
+
+void checkButtonPress() {
+  int reading = digitalRead(BUTTON_PIN);
+  if (reading != lastButtonState) lastDebounceTime = millis();
+
+  if ((millis() - lastDebounceTime) > DEBOUNCE_DELAY) {
+    if (reading != currentButtonState) {
+      currentButtonState = reading;
+      if (currentButtonState == LOW) { // กดปุ่ม BOOT
+        if (millis() - lastTriggerTime > TRIGGER_COOLDOWN) {
+          lastTriggerTime = millis();
+          Serial.println(F("\n🚨🚨🚨 [BUTTON PRESSED] ตรวจพบการกดปุ่ม SOS (GPIO 9)! 🚨🚨🚨"));
+          triggerSOSAlert("ESP32-C3_BOOT_BUTTON");
+        }
+      }
+    }
+  }
+  lastButtonState = reading;
+}
+
+void checkSerialCommands() {
+  if (Serial.available() > 0) {
+    String cmd = Serial.readStringUntil('\n');
+    cmd.trim(); cmd.toLowerCase();
+
+    if (cmd == "sos") {
+      triggerSOSAlert("SERIAL_COMMAND_TRIGGER");
+    } else if (cmd == "gps") {
+      Serial.println(F("\n📡 [GPS DIAGNOSTICS]"));
+      Serial.printf("   - ข้อมูล NMEA ได้รับแล้ว: %lu bytes\n", gpsBytesReceived);
+      Serial.printf("   - สถานะพิกัด: %s\n", gps.location.isValid() ? "FIX 3D (OK)" : "NO FIX");
+      Serial.printf("   - จำนวนดาวเทียม: %d ดวง\n", gps.satellites.isValid() ? gps.satellites.value() : 0);
+      Serial.printf("   - พิกัด: (%.6f, %.6f)\n", gps.location.lat(), gps.location.lng());
+    } else if (cmd == "ping") {
+      sendAlertToWebServer(lastValidLat, lastValidLng, 12.0, 0.0, 10, 0.9, true, "PING_TEST_C3");
+    }
+  }
+}
+
+void triggerSOSAlert(const char* reason) {
+  beep(2200, 200);
+  digitalWrite(LED_PIN, LED_ON);
+
+  double lat = gps.location.isValid() ? gps.location.lat() : lastValidLat;
+  double lng = gps.location.isValid() ? gps.location.lng() : lastValidLng;
+  double alt = gps.altitude.isValid() ? gps.altitude.meters() : 14.0;
+  double spd = gps.speed.isValid() ? gps.speed.kmph() : 0.0;
+  int sats   = gps.satellites.isValid() ? gps.satellites.value() : (hasEverFixed ? 8 : 0);
+  double hdop = gps.hdop.isValid() ? gps.hdop.hdop() : 1.2;
+  bool fix   = gps.location.isValid();
+
+  updateOled(lat, lng, spd, sats, fix, "🚨 SOS TRANSMITTING!");
+  bool ok = sendAlertToWebServer(lat, lng, alt, spd, sats, hdop, fix, reason);
+
+  if (ok) {
+    Serial.println(F("🎉 [RESULT] ส่งสัญญาณแจ้งเตือนเข้า Web Dashboard สำเร็จ 100%!"));
+    updateOled(lat, lng, spd, sats, fix, "✅ SOS SENT OK!");
+    beep(2500, 100); delay(100); beep(2500, 200);
+  } else {
+    Serial.println(F("❌ [RESULT] ส่งข้อมูลไม่สำเร็จ ตรวจสอบ WiFi หรือ Server IP"));
+    updateOled(lat, lng, spd, sats, fix, "❌ SEND FAILED!");
+  }
+}
+
+bool sendAlertToWebServer(double lat, double lng, double alt, double speed, int sats, double hdop, bool fix, const char* note) {
+  if (WiFi.status() != WL_CONNECTED) return false;
+
+  HTTPClient http;
+  http.begin(SERVER_URL);
+  http.addHeader("Content-Type", "application/json");
+  http.setTimeout(5000);
+
+  StaticJsonDocument<384> doc;
+  doc["device_id"]     = DEVICE_ID;
+  doc["alert_type"]    = "SOS_BUTTON";
+  doc["latitude"]      = lat;
+  doc["longitude"]     = lng;
+  doc["altitude"]      = alt;
+  doc["speed_kmh"]     = speed;
+  doc["satellites"]    = sats;
+  doc["hdop"]          = hdop;
+  doc["gps_fix"]       = fix;
+  doc["battery_level"] = 95;
+  doc["notes"]         = note;
+
+  String body;
+  serializeJson(doc, body);
+
+  Serial.printf("[HTTP] กำลังส่งข้อมูลไปยัง %s ...\n", SERVER_URL);
+  int httpCode = http.POST(body);
+  bool success = (httpCode == 200 || httpCode == 201);
+  Serial.printf("[HTTP] ผลการส่ง Status: %d\n", httpCode);
+  http.end();
+  return success;
+}
+
+void updateOled(double lat, double lng, double speed, int sats, bool fix, const char* status) {
+  if (!oledFound) return;
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0);
+  display.printf("C3 SAT:%d %s", sats, fix ? "[FIX]" : "[NO FIX]");
+  display.drawLine(0, 9, 127, 9, SSD1306_WHITE);
+  display.setCursor(0, 14);
+  display.printf("LAT: %.5f", lat);
+  display.setCursor(0, 26);
+  display.printf("LNG: %.5f", lng);
+  display.setCursor(0, 38);
+  display.printf("SPD: %.1f km/h", speed);
+  display.drawLine(0, 49, 127, 49, SSD1306_WHITE);
+  display.setCursor(0, 53);
+  display.print(status);
+  display.display();
+}
+
+void beep(int frequency, int durationMs) {
+  tone(BUZZER_PIN, frequency, durationMs);
+  delay(durationMs);
+  noTone(BUZZER_PIN);
+}

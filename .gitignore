@@ -1,0 +1,20 @@
+# deps
+node_modules/
+**/node_modules/
+
+# logs / env / tmp
+*.log
+.env
+.env.*
+.DS_Store
+
+# ⚠️ ข้อมูลส่วนบุคคล / ความลับ — ห้ามขึ้น git เด็ดขาด
+**/users.json
+**/patients.json
+**/sos_history.json
+**/apikeys.json
+**/api_keys.json
+**/sessions.json
+
+# vercel
+.vercel/
