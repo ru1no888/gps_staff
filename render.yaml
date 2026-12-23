@@ -1,0 +1,13 @@
+# Render.com blueprint — GPS SOS Dashboard
+# เปิด https://dashboard.render.com → New → Blueprint → เลือก repo นี้
+services:
+  - type: web
+    name: gps-sos-dashboard
+    runtime: node
+    plan: free
+    rootDir: server          # รันในโฟลเดอร์ server/
+    buildCommand: npm install
+    startCommand: node server.js
+    autoDeploy: true         # push ขึ้น GitHub แล้ว deploy ใหม่อัตโนมัติ
+    # Render จะตั้ง PORT ให้เอง (server.js ใช้ process.env.PORT อยู่แล้ว)
+    # WebSocket ใช้พอร์ตเดียวกับ HTTP — ทำงานได้บน Render
